@@ -1,0 +1,57 @@
+name: Build & Publish Windows Installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag to attach Windows artifacts to"
+        required: false
+        default: "v1.0.0"
+  push:
+    branches: [main]
+    paths:
+      - "companion-windows/**"
+      - ".github/workflows/build-windows.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: companion-windows
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Rust unit tests
+        run: cargo test
+
+      - name: Build optimized native Windows release binary
+        run: cargo build --release
+
+      - name: Run binary self-test
+        run: .\target\release\VibeRemote.exe --self-test
+
+      - name: Package portable ZIP and Inno Setup installer
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path .\target\release\VibeRemote.exe -DestinationPath .\dist\Vibe-Remote-1.0.0-win64-portable.zip -Force
+          iscc installer.iss
+          Get-ChildItem dist
+
+      - name: Upload Windows artifacts to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.event.inputs.release_tag }}"
+          if (-not $tag) { $tag = "v1.0.0" }
+          gh release upload $tag `
+            .\dist\Vibe-Remote-1.0.0-win64-setup.exe `
+            .\dist\Vibe-Remote-1.0.0-win64-portable.zip `
+            --clobber

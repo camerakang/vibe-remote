@@ -1,5 +1,6 @@
 .build/
 .swiftpm/
 dist/
+target/
 *.bc
 .DS_Store
