@@ -30,14 +30,15 @@ use windows_sys::Win32::Devices::HumanInterfaceDevice::{
     HidP_GetCaps, HIDD_ATTRIBUTES, HIDP_CAPS,
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, BOOL, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, WPARAM,
+    CloseHandle, GetLastError, BOOL, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND,
+    INVALID_HANDLE_VALUE, LPARAM, LRESULT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     GetStockObject, COLOR_WINDOW, DEFAULT_GUI_FONT, HBRUSH,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    GENERIC_READ, GENERIC_WRITE, OPEN_EXISTING,
+    OPEN_EXISTING,
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
@@ -280,7 +281,7 @@ fn open_vibe_hid_device() -> Option<HANDLE> {
             null_mut(),
             DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
         );
-        if devs == INVALID_HANDLE_VALUE {
+        if devs == INVALID_HANDLE_VALUE as isize {
             return None;
         }
 
@@ -680,9 +681,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             } else if cmd >= IDM_PROFILE_BASE && cmd < IDM_PROFILE_BASE + 32 {
                 let idx = cmd - IDM_PROFILE_BASE;
                 let mut st = state().lock().unwrap();
-                if let Some(p) = st.profiles.get(idx) {
-                    st.settings.active_profile_id = p.id.clone();
-                    PROFILE_SYNC_IDX.store(p.hardware_index, Ordering::Release);
+                if let Some((pid, hw_idx)) = st.profiles.get(idx).map(|p| (p.id.clone(), p.hardware_index)) {
+                    st.settings.active_profile_id = pid;
+                    PROFILE_SYNC_IDX.store(hw_idx, Ordering::Release);
                     st.settings.save();
                 }
                 drop(st);
