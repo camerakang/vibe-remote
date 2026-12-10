@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleDisplayName</key>
+    <string>Vibe Remote</string>
+    <key>CFBundleExecutable</key>
+    <string>VibeRemoteCompanion</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIdentifier</key>
+    <string>dev.vibecoding.remote-companion</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Vibe Remote</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.developer-tools</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>MIT License · Vibe Coding Open Hardware</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>仅在使用 BLE 备用模式时用于读取 Vibe Remote 电量；2.4G 与 Type-C 有线模式无需蓝牙权限。</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>仅在点击「测试拾音」时用于实时检测 Vibe Remote 原生免驱麦克风电平，不会保存或上传任何录音。</string>
+</dict>
+</plist>
