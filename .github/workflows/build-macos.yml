@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build-macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     defaults:
       run:
         shell: bash
@@ -21,12 +21,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Select Swift 6 / Xcode 16 toolchain
+      - name: Check Swift & Xcode toolchain
         run: |
-          XCODE_APP="$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [[ -n "$XCODE_APP" ]]; then
-            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
-          fi
           swift --version
           xcodebuild -version
 
