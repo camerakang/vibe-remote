@@ -49,10 +49,27 @@ if command -v lipo >/dev/null 2>&1; then
 fi
 
 STAGE_APP="$STAGING/Vibe Remote.app"
-mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
+mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources" "$STAGE_APP/Contents/Frameworks"
 
 cp "$BIN_PATH" "$STAGE_APP/Contents/MacOS/VibeRemoteCompanion"
 cp "$ROOT/Resources/Info.plist" "$STAGE_APP/Contents/Info.plist"
+
+# Embed dynamic CTranscribe.framework (universal arm64 Metal + x86_64 CPU)
+CTRANSCRIBE_FW="$(find "$ROOT/.build" -type d -path "*/macos-arm64_x86_64/CTranscribe.framework" -print -quit 2>/dev/null || true)"
+if [[ -z "$CTRANSCRIBE_FW" ]]; then
+    CTRANSCRIBE_FW="$(find "$ROOT/.build" -type d -name "CTranscribe.framework" -print -quit 2>/dev/null || true)"
+fi
+if [[ -z "$CTRANSCRIBE_FW" ]]; then
+    echo "ERROR: CTranscribe.framework not found under $ROOT/.build" >&2
+    exit 1
+fi
+echo "==> Embedding CTranscribe.framework from $CTRANSCRIBE_FW..."
+cp -R "$CTRANSCRIBE_FW" "$STAGE_APP/Contents/Frameworks/CTranscribe.framework"
+
+# Ensure executable searches Contents/Frameworks for @rpath/CTranscribe.framework
+if ! otool -l "$STAGE_APP/Contents/MacOS/VibeRemoteCompanion" | grep -q "@executable_path/../Frameworks"; then
+    install_name_tool -add_rpath "@executable_path/../Frameworks" "$STAGE_APP/Contents/MacOS/VibeRemoteCompanion"
+fi
 
 if [[ "$CONFIG" == "release" ]]; then
     echo "==> Stripping non-essential symbols for minimal footprint..."
@@ -149,8 +166,11 @@ if command -v iconutil >/dev/null 2>&1; then
     iconutil -c icns "$ICONSET" -o "$STAGE_APP/Contents/Resources/AppIcon.icns" || true
 fi
 
-echo "==> Ad-hoc signing bundle..."
+echo "==> Ad-hoc signing embedded framework and bundle..."
+codesign --force --sign - "$STAGE_APP/Contents/Frameworks/CTranscribe.framework"
 codesign --force --deep --sign - "$STAGE_APP"
+codesign --verify --deep --strict "$STAGE_APP"
+otool -L "$STAGE_APP/Contents/MacOS/VibeRemoteCompanion" | head -n 12
 
 mkdir -p "$DIST_DIR"
 rm -rf "$APP_BUNDLE"

@@ -37,6 +37,8 @@ jobs:
         run: |
           chmod +x scripts/build-app.sh
           BUILD_ARCH=universal CONFIGURATION=release ./scripts/build-app.sh
+          echo "==> Verifying embedded CTranscribe.framework runtime load..."
+          "dist/Vibe Remote.app/Contents/MacOS/VibeRemoteCompanion" --check-engine
 
       - name: Package macOS DMG and ZIP
         run: |
