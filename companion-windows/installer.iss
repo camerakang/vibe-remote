@@ -1,12 +1,12 @@
 [Setup]
 AppId={{8D7B2B85-6D3D-4A9E-9A71-4B8F7C6F1E01}
 AppName=Vibe Remote Companion
-AppVersion=1.0.0
+AppVersion=2.0.0
 AppPublisher=Vibe Coding Open Hardware
 DefaultDirName={autopf}\Vibe Remote
 DefaultGroupName=Vibe Remote
 OutputDir=dist
-OutputBaseFilename=Vibe-Remote-1.0.0-win64-setup
+OutputBaseFilename=Vibe-Remote-2.0.0-win64-setup
 Compression=lzma2/ultra64
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
@@ -19,7 +19,8 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 Name: "autostart"; Description: "开机自动在系统托盘启动 Vibe Remote"; GroupDescription: "附加选项:"
 
 [Files]
-Source: "target\release\VibeRemote.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "src-tauri\target\release\VibeRemote.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "src-tauri\target\release\*.dll"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Vibe Remote Companion"; Filename: "{app}\VibeRemote.exe"

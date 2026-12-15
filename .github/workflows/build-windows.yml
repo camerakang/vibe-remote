@@ -6,12 +6,7 @@ on:
       release_tag:
         description: "GitHub Release tag to attach Windows artifacts to"
         required: false
-        default: "v1.0.0"
-  push:
-    branches: [main]
-    paths:
-      - "companion-windows/**"
-      - ".github/workflows/build-windows.yml"
+        default: "v2.0.0"
 
 permissions:
   contents: write
@@ -26,32 +21,71 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: companion-windows/package-lock.json
+
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Download prebuilt transcribe.cpp v0.6.0 (Windows CPU + Vulkan GPU)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $dl = Join-Path $env:RUNNER_TEMP "transcribe-v0.6.0"
+          New-Item -ItemType Directory -Force -Path $dl | Out-Null
+          gh release download v0.6.0 -R handy-computer/transcribe.cpp -p "transcribe-native-0.6.0-windows-x86_64-cpu-vulkan.tar.gz" -D $dl
+          tar -xzf (Join-Path $dl "transcribe-native-0.6.0-windows-x86_64-cpu-vulkan.tar.gz") -C $dl
+
+          $prefix = Join-Path (Get-Location) "src-tauri\vendor\transcribe-v0.6.0-win-vulkan"
+          New-Item -ItemType Directory -Force -Path "$prefix\bin", "$prefix\lib", "$prefix\include" | Out-Null
+          Copy-Item -Force "$dl\transcribe-native-windows-x86_64-cpu-vulkan\*.dll" "$prefix\bin\"
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $msvcBin = (Get-ChildItem "$vsPath\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1).DirectoryName
+          $exports = & "$msvcBin\dumpbin.exe" /EXPORTS "$prefix\bin\transcribe.dll"
+          $syms = @()
+          foreach ($line in $exports) {
+            if ($line -match '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(transcribe_\S+)$') { $syms += $Matches[1] }
+          }
+          Set-Content -Path "$prefix\lib\transcribe.def" -Value (@("LIBRARY transcribe", "EXPORTS") + ($syms | ForEach-Object { "    $_" })) -Encoding ASCII
+          & "$msvcBin\lib.exe" "/nologo" "/DEF:$prefix\lib\transcribe.def" "/OUT:$prefix\lib\transcribe.lib" "/MACHINE:X64"
+          $manifest = '{"version":"0.6.0","shared":true,"lib_dir":"lib","include_dir":"include","module_dir":"bin","libraries":["transcribe"],"library_paths":[],"system_libs":[],"frameworks":[],"link_flags":[]}'
+          [System.IO.File]::WriteAllText("$prefix\lib\transcribe-link.json", $manifest, (New-Object System.Text.UTF8Encoding($false)))
+          "TRANSCRIBE_DIR=$prefix" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install frontend dependencies & build UI
+        run: |
+          npm ci
+          npm run build
+
       - name: Run Rust unit tests
+        working-directory: companion-windows/src-tauri
         run: cargo test
 
-      - name: Build optimized native Windows release binary
-        run: cargo build --release
-
-      - name: Run binary self-test
-        run: .\target\release\VibeRemote.exe --self-test
-
-      - name: Package portable ZIP and Inno Setup installer
+      - name: Build Tauri 2 NSIS installer & portable bundle
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path .\target\release\VibeRemote.exe -DestinationPath .\dist\Vibe-Remote-1.0.0-win64-portable.zip -Force
-          iscc installer.iss
-          Get-ChildItem dist
+          npx tauri build --bundles nsis
+          .\src-tauri\target\release\VibeRemote.exe --self-test
+          New-Item -ItemType Directory -Force -Path release-out, release-out\portable | Out-Null
+          Copy-Item -Force .\src-tauri\target\release\VibeRemote.exe release-out\portable\
+          Copy-Item -Force .\src-tauri\target\release\*.dll release-out\portable\
+          $now = Get-Date
+          Get-ChildItem release-out\portable -File | ForEach-Object { $_.LastWriteTime = $now }
+          Compress-Archive -Path release-out\portable\* -DestinationPath release-out\Vibe-Remote-2.0.0-win64-portable.zip -Force
+          Copy-Item -Force ".\src-tauri\target\release\bundle\nsis\Vibe Remote_2.0.0_x64-setup.exe" release-out\Vibe-Remote-2.0.0-win64-setup.exe
 
       - name: Upload Windows artifacts to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ github.event.inputs.release_tag }}"
-          if (-not $tag) { $tag = "v1.0.0" }
+          if (-not $tag) { $tag = "v2.0.0" }
           gh release upload $tag `
-            .\dist\Vibe-Remote-1.0.0-win64-setup.exe `
-            .\dist\Vibe-Remote-1.0.0-win64-portable.zip `
+            .\release-out\Vibe-Remote-2.0.0-win64-setup.exe `
+            .\release-out\Vibe-Remote-2.0.0-win64-portable.zip `
             --clobber

@@ -1,8 +1,9 @@
 //! Default Mic Guard state machine (shared policy with macOS companion).
 
 use crate::protocol::VIBE_MIC_MARKER;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MicDevice {
     pub id: String,
     pub name: String,

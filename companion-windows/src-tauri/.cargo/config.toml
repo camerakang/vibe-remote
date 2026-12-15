@@ -1,0 +1,3 @@
+[env]
+# Force MSVC UTF-8 source charset so upstream UTF-8 comments in transcribe.cpp compile cleanly on GBK Windows locales
+TRANSCRIBE_CMAKE_ARGS = "-DCMAKE_CXX_FLAGS=/utf-8 -DCMAKE_C_FLAGS=/utf-8"

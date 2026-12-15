@@ -1,17 +1,31 @@
 [package]
 name = "vibe-remote-win"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
-description = "Ultra-light native Windows 10/11 companion app for Vibe Coding one-handed voice AI remote"
+description = "Cross-platform Tauri 2 + Rust companion app for Vibe Coding one-handed voice AI remote"
 license = "MIT"
+
+[lib]
+name = "vibe_remote_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
 name = "VibeRemote"
 path = "src/main.rs"
 
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+transcribe-cpp = { version = "0.6.0", default-features = false, features = ["serde", "dynamic-backends", "vulkan"] }
+
+[features]
+# Tauri 2 embeds `frontendDist` when `custom-protocol` is enabled (used for release / standalone exe)
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -22,6 +36,8 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_System_IO",
+    "Win32_Media_Audio",
+    "Win32_Networking_WinHttp",
     "Win32_Storage_FileSystem",
     "Win32_Security",
     "Win32_UI_WindowsAndMessaging",
