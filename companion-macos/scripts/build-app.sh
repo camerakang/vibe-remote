@@ -9,27 +9,36 @@ ARCH="${BUILD_ARCH:-$(uname -m)}"
 DIST_DIR="$ROOT/dist"
 APP_BUNDLE="$DIST_DIR/Vibe Remote.app"
 
-ARCH_ARGS=()
-if [[ "$ARCH" == "universal" ]]; then
-    ARCH_ARGS=(--arch arm64 --arch x86_64)
-else
-    ARCH_ARGS=(--arch "$ARCH")
-fi
+build_single_arch() {
+    local target_arch="$1"
+    if [[ "$CONFIG" == "release" ]]; then
+        swift build -c release \
+            --arch "$target_arch" \
+            --product VibeRemoteCompanion \
+            -Xswiftc -Osize \
+            -Xlinker -dead_strip >&2
+        echo "$(swift build -c release --arch "$target_arch" --show-bin-path)/VibeRemoteCompanion"
+    else
+        swift build -c debug \
+            --arch "$target_arch" \
+            --product VibeRemoteCompanion >&2
+        echo "$(swift build -c debug --arch "$target_arch" --show-bin-path)/VibeRemoteCompanion"
+    fi
+}
+
+STAGING="$(mktemp -d "${TMPDIR:-/tmp}/vibe-remote-app.XXXXXX")"
+trap 'rm -rf "$STAGING"' EXIT
 
 echo "==> Building VibeRemoteCompanion ($CONFIG / $ARCH, -Osize + dead_strip)..."
-if [[ "$CONFIG" == "release" ]]; then
-    swift build -c release \
-        "${ARCH_ARGS[@]}" \
-        --product VibeRemoteCompanion \
-        -Xswiftc -Osize \
-        -Xlinker -dead_strip
-    BIN_DIR="$(swift build -c release "${ARCH_ARGS[@]}" --show-bin-path)"
+if [[ "$ARCH" == "universal" ]]; then
+    ARM64_BIN="$(build_single_arch arm64)"
+    X86_BIN="$(build_single_arch x86_64)"
+    BIN_PATH="$STAGING/VibeRemoteCompanion-universal"
+    lipo -create "$ARM64_BIN" "$X86_BIN" -output "$BIN_PATH"
 else
-    swift build -c debug "${ARCH_ARGS[@]}" --product VibeRemoteCompanion
-    BIN_DIR="$(swift build -c debug "${ARCH_ARGS[@]}" --show-bin-path)"
+    BIN_PATH="$(build_single_arch "$ARCH")"
 fi
 
-BIN_PATH="$BIN_DIR/VibeRemoteCompanion"
 if [[ ! -x "$BIN_PATH" ]]; then
     echo "ERROR: Built binary not found at $BIN_PATH" >&2
     exit 1
@@ -38,9 +47,6 @@ fi
 if command -v lipo >/dev/null 2>&1; then
     lipo -info "$BIN_PATH" || true
 fi
-
-STAGING="$(mktemp -d "${TMPDIR:-/tmp}/vibe-remote-app.XXXXXX")"
-trap 'rm -rf "$STAGING"' EXIT
 
 STAGE_APP="$STAGING/Vibe Remote.app"
 mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
