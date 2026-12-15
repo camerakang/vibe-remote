@@ -172,6 +172,11 @@ public struct CloudASRSettings: Equatable, Codable, Sendable {
     }
 }
 
+public enum ASRParseResult: Equatable, Sendable {
+    case success(String)
+    case failure(String)
+}
+
 /// Shared pure-Swift WAV encoder & SenseVoice/Whisper transcript sanitizer (unit-tested in VibeRemoteSelfTest).
 public enum VibeASRCodec {
     public static func encodeWav16kMono(samples: [Int16]) -> Data {
@@ -217,7 +222,7 @@ public enum VibeASRCodec {
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    public static func parseASRResponse(_ data: Data) -> Result<String, String> {
+    public static func parseASRResponse(_ data: Data) -> ASRParseResult {
         let textRaw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if textRaw.isEmpty { return .success("") }
         if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
