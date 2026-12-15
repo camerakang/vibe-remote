@@ -1,9 +1,10 @@
+import AVFoundation
 import CoreAudio
 import Foundation
 import VibeRemoteCore
 
-/// Event-driven pure-CoreAudio monitor for zero-driver Vibe Remote UAC 1.0 microphone
-/// and anti-hijack system default input protection. Zero AVFoundation dependency and zero idle polling.
+/// Event-driven CoreAudio monitor for zero-driver Vibe Remote UAC 1.0 microphone
+/// and anti-hijack system default input protection. Zero background polling.
 @MainActor
 final class CoreAudioMicService {
     var onSnapshotUpdated: (([AudioInputDeviceSummary], AudioInputDeviceSummary?, String?) -> Void)?
@@ -20,11 +21,13 @@ final class CoreAudioMicService {
     // Circuit breaker: avoid CoreAudio notification storm if an OS driver repeatedly rejects restore.
     private var recentRestoreTimestamps: [Date] = []
 
-    // Pure CoreAudio HAL IOProc allocated ONLY during the 3-second manual mic test, destroyed immediately after.
-    private var activeMeterDeviceID: AudioDeviceID = 0
-    private var activeIOProcID: AudioDeviceIOProcID?
-    private var meterStopWorkItem: DispatchWorkItem?
-    private var meterSawNonZeroSample = false
+    private let meterQueue = DispatchQueue(label: "dev.vibecoding.remote.meter", qos: .userInitiated)
+    private var meterCallback: AudioDeviceIOProcID?
+    private var meterDeviceID: AudioDeviceID = 0
+    private var meterUID: String?
+    private var meterSession: UInt64 = 0
+    private var meterStopTask: Task<Void, Never>?
+    private var receivedAudio = false
 
     private var devicesAddress = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyDevices,
@@ -40,9 +43,7 @@ final class CoreAudioMicService {
     func updateGuardConfig(enabled: Bool, meetingMicMode: Bool) {
         self.guardEnabled = enabled
         self.meetingMicMode = meetingMicMode
-        if listenersInstalled {
-            refreshAndGuard()
-        }
+        refreshAndGuard()
     }
 
     func start() {
@@ -81,6 +82,9 @@ final class CoreAudioMicService {
 
     func refreshAndGuard() {
         let inputs = Self.enumerateInputDevices()
+        if let uid = meterUID, !inputs.contains(where: { $0.uid == uid }) {
+            stopMicLevelTest(error: "测试中的 Vibe Remote Mic 已断开。")
+        }
         let currentDefault = Self.currentDefaultInputDevice(from: inputs)
         let action = policy.handleDefaultInputChanged(
             currentDefault: currentDefault,
@@ -104,93 +108,96 @@ final class CoreAudioMicService {
         onSnapshotUpdated?(inputs, refreshedDefault, notice)
     }
 
-    /// Runs a lightweight 3-second input level test using pure CoreAudio HAL (preferring Vibe Remote Mic
-    /// directly even while Default Mic Guard keeps the MacBook/AirPods mic as system default).
-    func runShortMicLevelTest() {
+    /// Resolve the selected device again after authorization. Never open the default input.
+    func runShortMicLevelTest(uid: String) {
         stopMicLevelTest(emitState: false)
+        guard Self.enumerateInputDevices().contains(where: { $0.uid == uid && $0.isVibeRemoteMic }) else {
+            onMicTestStateChanged?(false, "未检测到选定的 Vibe Remote Mic，请检查 USB 连接。")
+            return
+        }
+        meterUID = uid
+        let session = meterSession
         onMicTestStateChanged?(true, nil)
-        meterSawNonZeroSample = false
-
-        let inputs = Self.enumerateInputDevices()
-        let targetUID = inputs.first(where: \.isVibeRemoteMic)?.uid
-            ?? Self.currentDefaultInputDevice(from: inputs)?.uid
-        guard let targetUID, let devID = Self.deviceID(forUID: targetUID) else {
-            onMeterLevel?(0)
-            onMicTestStateChanged?(false, "当前无可用麦克风输入设备")
-            return
-        }
-
-        let meterQueue = DispatchQueue(label: "dev.vibecoding.mic-meter", qos: .userInteractive)
-        var procID: AudioDeviceIOProcID?
-        let createStatus = AudioDeviceCreateIOProcIDWithBlock(&procID, devID, meterQueue) { [weak self] _, inInputData, _, _, _ in
-            let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inInputData))
-            var sumSq: Float = 0
-            var count = 0
-            for buf in buffers {
-                guard let mData = buf.mData, buf.mDataByteSize >= 4 else { continue }
-                let sampleCount = Int(buf.mDataByteSize) / MemoryLayout<Float>.size
-                let ptr = mData.assumingMemoryBound(to: Float.self)
-                for i in 0..<sampleCount {
-                    let s = ptr[i]
-                    sumSq += s * s
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            startHALMeter(uid: uid)
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                Task { @MainActor [weak self] in
+                    guard let self, self.meterSession == session else { return }
+                    if granted { self.startHALMeter(uid: uid) }
+                    else { self.stopMicLevelTest(error: "请在系统设置中允许麦克风访问。") }
                 }
-                count += sampleCount
             }
-            guard count > 0 else { return }
-            let rms = sqrt(sumSq / Float(count))
-            let hasSignal = rms > 1e-6
-            let normalized: Float = hasSignal ? min(1.0, max(0.05, rms * 6.5)) : 0.02
-            Task { @MainActor [weak self] in
-                guard let self, self.activeIOProcID != nil else { return }
-                if hasSignal { self.meterSawNonZeroSample = true }
-                self.onMeterLevel?(normalized)
-            }
+        default:
+            stopMicLevelTest(error: "请在系统设置中允许麦克风访问。")
         }
-
-        guard createStatus == noErr, let procID else {
-            onMeterLevel?(0)
-            onMicTestStateChanged?(false, "无法打开音频输入设备（请检查系统麦克风权限）")
-            return
-        }
-
-        let startStatus = AudioDeviceStart(devID, procID)
-        guard startStatus == noErr else {
-            AudioDeviceDestroyIOProcID(devID, procID)
-            onMeterLevel?(0)
-            onMicTestStateChanged?(false, "启动麦克风采集失败，请在「隐私与安全性 → 麦克风」中允许 Vibe Remote。")
-            return
-        }
-
-        activeMeterDeviceID = devID
-        activeIOProcID = procID
-
-        let item = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            let sawSignal = self.meterSawNonZeroSample
-            self.stopMicLevelTest(emitState: false)
-            if !sawSignal {
-                self.onMicTestStateChanged?(false, "未检测到声音信号；若未弹窗授权，请在「系统设置 → 隐私与安全性 → 麦克风」中开启权限。")
-            } else {
-                self.onMicTestStateChanged?(false, nil)
-            }
-        }
-        meterStopWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: item)
     }
 
-    func stopMicLevelTest(emitState: Bool = true) {
-        meterStopWorkItem?.cancel()
-        meterStopWorkItem = nil
-        if let procID = activeIOProcID, activeMeterDeviceID != 0 {
-            AudioDeviceStop(activeMeterDeviceID, procID)
-            AudioDeviceDestroyIOProcID(activeMeterDeviceID, procID)
-            activeIOProcID = nil
-            activeMeterDeviceID = 0
+    private func startHALMeter(uid: String) {
+        guard let device = Self.deviceID(forUID: uid), Self.hasInputChannels(deviceID: device) else {
+            stopMicLevelTest(error: "选定的 Vibe Remote Mic 已断开。")
+            return
         }
+        // The HAL virtual stream format describes the IOProc buffers, not the 16-bit USB wire.
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamFormat,
+                                                 mScope: kAudioDevicePropertyScopeInput,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var format = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &format) == noErr,
+              format.mFormatID == kAudioFormatLinearPCM, format.mBitsPerChannel == 32,
+              format.mFormatFlags & kAudioFormatFlagIsFloat != 0 else {
+            stopMicLevelTest(error: "设备没有可读的 CoreAudio 浮点输入流。")
+            return
+        }
+        let session = meterSession
+        var callback: AudioDeviceIOProcID?
+        let result = AudioDeviceCreateIOProcIDWithBlock(&callback, device, meterQueue) { [weak self] _, input, _, _, _ in
+            guard input.pointee.mNumberBuffers > 0 else { return }
+            let first = input.pointee.mBuffers
+            guard let samples = first.mData, first.mDataByteSize >= 4 else { return }
+            let count = Int(first.mDataByteSize) / MemoryLayout<Float>.size
+            let level = VibeMicSelection.rms(samples: UnsafeBufferPointer(start: samples.assumingMemoryBound(to: Float.self), count: count))
+            // Only a scalar leaves the audio callback. No samples are stored.
+            Task { @MainActor [weak self] in
+                guard let self, self.meterSession == session else { return }
+                self.receivedAudio = true
+                self.onMeterLevel?(level)
+            }
+        }
+        guard result == noErr, let callback else {
+            stopMicLevelTest(error: "无法打开选定的 Vibe Remote Mic（\(result)）。")
+            return
+        }
+        meterDeviceID = device
+        meterCallback = callback
+        let started = AudioDeviceStart(device, callback)
+        guard started == noErr else {
+            stopMicLevelTest(error: "启动 Vibe Remote Mic 失败（\(started)）。")
+            return
+        }
+        meterStopTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            guard let self, self.meterSession == session else { return }
+            self.stopMicLevelTest(error: self.receivedAudio ? nil : "未收到音频帧，请检查设备和麦克风权限。")
+        }
+    }
+
+    func stopMicLevelTest(emitState: Bool = true, error: String? = nil) {
+        meterSession &+= 1
+        meterStopTask?.cancel()
+        meterStopTask = nil
+        meterUID = nil
+        receivedAudio = false
+        if let callback = meterCallback {
+            AudioDeviceStop(meterDeviceID, callback)
+            AudioDeviceDestroyIOProcID(meterDeviceID, callback)
+            meterCallback = nil
+        }
+        meterDeviceID = 0
         onMeterLevel?(0)
-        if emitState {
-            onMicTestStateChanged?(false, nil)
-        }
+        if emitState { onMicTestStateChanged?(false, error) }
     }
 
     // MARK: - CoreAudio HAL helpers
@@ -216,7 +223,8 @@ final class CoreAudioMicService {
         for id in deviceIDs where hasInputChannels(deviceID: id) {
             if let uid = stringProperty(deviceID: id, selector: kAudioDevicePropertyDeviceUID),
                let name = stringProperty(deviceID: id, selector: kAudioObjectPropertyName) {
-                results.append(AudioInputDeviceSummary(uid: uid, name: name))
+                let model = stringProperty(deviceID: id, selector: kAudioDevicePropertyModelUID) ?? ""
+                results.append(AudioInputDeviceSummary(uid: uid, name: name, modelUID: model))
             }
         }
         return results

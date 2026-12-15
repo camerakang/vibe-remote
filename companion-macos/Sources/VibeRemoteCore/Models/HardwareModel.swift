@@ -72,7 +72,7 @@ public enum VibeControlID: String, CaseIterable, Identifiable, Codable, Sendable
         case .dial: return "外圈旋钮"
         case .nav: return "四向导航"
         case .ok: return "中心确认"
-        case .wheel: return "44齿滚轮"
+        case .wheel: return "48齿滚轮"
         case .sideLeft: return "Fn 切层键"
         case .sideRight: return "语音侧键 PTT"
         case .k1: return "删除"
@@ -122,7 +122,7 @@ public enum VibeControlID: String, CaseIterable, Identifiable, Codable, Sendable
         switch self {
         case .dial: return [.ccw, .cw]
         case .nav: return [.single, .long]
-        case .wheel: return [.scroll, .single, .long]
+        case .wheel: return [.scroll, .single, .double, .long]
         case .sideLeft, .sideRight: return [.hold, .dualSideHold]
         default: return [.single, .double, .long]
         }

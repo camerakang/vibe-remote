@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import ApplicationServices
 import CoreGraphics
 import Foundation
@@ -6,15 +7,18 @@ import Foundation
 struct SystemPermissionSnapshot: Equatable {
     var accessibilityGranted: Bool
     var inputMonitoringGranted: Bool
+    var microphoneGranted: Bool
 
     var coreReady: Bool { accessibilityGranted && inputMonitoringGranted }
+    var allVoiceReady: Bool { accessibilityGranted && microphoneGranted }
 }
 
 enum PermissionService {
     static func currentSnapshot() -> SystemPermissionSnapshot {
         SystemPermissionSnapshot(
             accessibilityGranted: AXIsProcessTrusted(),
-            inputMonitoringGranted: CGPreflightListenEventAccess()
+            inputMonitoringGranted: CGPreflightListenEventAccess(),
+            microphoneGranted: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         )
     }
 
@@ -26,6 +30,15 @@ enum PermissionService {
     static func promptInputMonitoring() {
         _ = CGRequestListenEventAccess()
         openPrivacyPane("Privacy_ListenEvent")
+    }
+
+    static func promptMicrophone() {
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        if status == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .audio) { _ in }
+        } else {
+            openMicrophoneSettings()
+        }
     }
 
     static func openBluetoothSettings() {

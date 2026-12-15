@@ -14,7 +14,6 @@ struct AppIntegrationView: View {
         case "claude": return "Claude 层"
         case "terminal": return "终端层"
         case "chrome": return "浏览器层"
-        case "wechat": return "微信层"
         default: return profileID
         }
     }
@@ -39,9 +38,25 @@ struct AppIntegrationView: View {
                 }
             }
 
-            Text("仅在按下语音键时经辅助功能定位当前前台窗口的输入框，绝不读取消息正文或自动发送。")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
+            GroupedCard {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("实验性：开口前自动聚焦 AI 对话输入框（默认关闭）")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text("仅当你希望未点击输入框也能直接按 PTT 语音输入时开启；绝不读取消息正文或自动发送。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { controller.settings.experimentalAutoFocus },
+                        set: { controller.settings.experimentalAutoFocus = $0; controller.saveSettings() }
+                    ))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+            }
 
             GroupedCard(padding: 0) {
                 ForEach(Array(controller.settings.appIntegrations.enumerated()), id: \.element.id) { idx, entry in

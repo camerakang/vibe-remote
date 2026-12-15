@@ -1,5 +1,4 @@
 import AppKit
-import Darwin
 import SwiftUI
 import VibeRemoteCore
 
@@ -39,8 +38,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // Support headless `--background` launch for ultra-low-RAM startup or automated checks.
         if !CommandLine.arguments.contains("--background") {
             openSettingsWindow()
-        } else {
-            reclaimIdleHeapPages()
         }
     }
 
@@ -63,7 +60,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
 
         let rootView = MainSettingsView(controller: controller)
-        controller.ensureUIEditingStoresLoaded()
         let hosting = NSHostingController(rootView: rootView)
         // Prevent NSHostingController from shrinking NSWindow down to minSize or fighting layout
         hosting.sizingOptions = []
@@ -94,21 +90,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func windowWillClose(_ notification: Notification) {
         guard let closed = notification.object as? NSWindow, closed === settingsWindow else { return }
-        // Reclaim SwiftUI view graph, UI-only stores, and libmalloc dirty pages immediately!
+        // Reclaim SwiftUI view graph and Metal/CALayer backing stores immediately!
         closed.contentViewController = nil
         settingsWindow = nil
-        controller.releaseIdleUIState()
         if !controller.settings.showDockIcon {
             NSApp.setActivationPolicy(.accessory)
-        }
-        reclaimIdleHeapPages()
-    }
-
-    private func reclaimIdleHeapPages() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            autoreleasepool {
-                _ = malloc_zone_pressure_relief(nil, 0)
-            }
         }
     }
 
@@ -141,68 +127,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         populateStatusMenu(menu)
     }
 
-    private var cachedRemoteIcon: NSImage?
-    private var cachedWaveformIcon: NSImage?
-
-    private func menuBarRemoteImage() -> NSImage {
-        if let cachedRemoteIcon { return cachedRemoteIcon }
-        let img = NSImage(size: NSSize(width: 11, height: 16), flipped: false) { _ in
-            NSColor.black.setStroke()
-            NSColor.black.setFill()
-            // Minimalist Vibe Remote silhouette (zero SF Symbol CoreUI catalog load)
-            let body = NSBezierPath(roundedRect: NSRect(x: 1.5, y: 1.2, width: 8.0, height: 13.6), xRadius: 2.6, yRadius: 2.6)
-            body.lineWidth = 1.25
-            body.stroke()
-            // 7-in-1 dial ring
-            let dial = NSBezierPath(ovalIn: NSRect(x: 3.6, y: 9.0, width: 3.8, height: 3.8))
-            dial.lineWidth = 1.15
-            dial.stroke()
-            // 44-flute scroll wheel pill
-            NSBezierPath(roundedRect: NSRect(x: 4.8, y: 5.0, width: 1.4, height: 2.8), xRadius: 0.7, yRadius: 0.7).fill()
-            // Bottom twin key dots
-            NSBezierPath(ovalIn: NSRect(x: 3.4, y: 2.7, width: 1.3, height: 1.3)).fill()
-            NSBezierPath(ovalIn: NSRect(x: 6.3, y: 2.7, width: 1.3, height: 1.3)).fill()
-            return true
-        }
-        img.isTemplate = true
-        cachedRemoteIcon = img
-        return img
-    }
-
-    private func menuBarWaveformImage(active: Bool) -> NSImage {
-        if !active, let cachedWaveformIcon { return cachedWaveformIcon }
-        let color: NSColor = active ? NSColor(calibratedRed: 0.19, green: 0.82, blue: 0.35, alpha: 1) : .black
-        let img = NSImage(size: NSSize(width: 14, height: 14), flipped: false) { _ in
-            color.setFill()
-            let bars: [(CGFloat, CGFloat)] = [(1.5, 4), (4.5, 8.5), (7.5, 11), (10.5, 6)]
-            for (x, h) in bars {
-                let y = (14 - h) / 2
-                NSBezierPath(roundedRect: NSRect(x: x, y: y, width: 1.6, height: h), xRadius: 0.8, yRadius: 0.8).fill()
-            }
-            return true
-        }
-        img.isTemplate = !active
-        if !active { cachedWaveformIcon = img }
-        return img
-    }
-
     private func refreshStatusItem() {
         guard let item = statusItem else { return }
         if let button = item.button {
-            let active = controller.voiceState.isActive
+            let symbolName: String
             switch controller.settings.menuBarStyle {
             case .statusCapsule:
-                button.image = active ? menuBarWaveformImage(active: true) : menuBarRemoteImage()
-                button.imagePosition = .imageLeading
+                symbolName = controller.voiceState.isActive ? "waveform.circle.fill" : "av.remote.fill"
+            case .compactRemote:
+                symbolName = "av.remote"
+            case .waveform:
+                symbolName = "waveform"
+            }
+
+            if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Vibe Remote") {
+                img.isTemplate = !controller.voiceState.isActive
+                button.image = img
+                button.imagePosition = controller.settings.menuBarStyle == .statusCapsule ? .imageLeading : .imageOnly
+            }
+
+            if controller.settings.menuBarStyle == .statusCapsule {
                 button.title = " \(controller.menuBarSummaryText)"
                 button.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
-            case .compactRemote:
-                button.image = menuBarRemoteImage()
-                button.imagePosition = .imageOnly
-                button.title = ""
-            case .waveform:
-                button.image = menuBarWaveformImage(active: active)
-                button.imagePosition = .imageOnly
+            } else {
                 button.title = ""
             }
         }
@@ -223,7 +170,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let profLine = NSMenuItem(title: "当前 Profile：\(controller.activeProfileDescriptor.name)", action: nil, keyEquivalent: "")
         profLine.isEnabled = false
         menu.addItem(profLine)
+
+        let voiceLine = NSMenuItem(title: "语音引擎：\(controller.voiceEngineSummaryText)", action: nil, keyEquivalent: "")
+        voiceLine.isEnabled = false
+        menu.addItem(voiceLine)
         menu.addItem(.separator())
+
+        // Quick Voice Delivery Mode Submenu
+        let voiceModeItem = NSMenuItem(title: "切换语音模式", action: nil, keyEquivalent: "")
+        let voiceSub = NSMenu()
+        for mode in VoiceDeliveryMode.allCases {
+            let mi = NSMenuItem(title: mode.displayName, action: #selector(selectVoiceModeFromMenu(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = mode.rawValue
+            mi.state = (mode == controller.settings.voiceDeliveryMode) ? .on : .off
+            voiceSub.addItem(mi)
+        }
+        voiceModeItem.submenu = voiceSub
+        menu.addItem(voiceModeItem)
 
         // Quick Profile Submenu
         let profileMenuItem = NSMenuItem(title: "切换应用 Profile", action: nil, keyEquivalent: "")
@@ -248,8 +212,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         menu.addItem(mirrorItem)
 
         let meetingItem = NSMenuItem(
-            title: "会议常开麦模式",
-            action: #selector(toggleMeetingMicFromMenu),
+            title: "USB 会议常开麦模式",
+            action: controller.canUseMeetingMic ? #selector(toggleMeetingMicFromMenu) : nil,
             keyEquivalent: ""
         )
         meetingItem.target = self
@@ -281,6 +245,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         menu.addItem(quitItem)
     }
 
+    @objc private func selectVoiceModeFromMenu(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String,
+           let mode = VoiceDeliveryMode(rawValue: raw) {
+            controller.settings.voiceDeliveryMode = mode
+            controller.saveSettings()
+            controller.microToast.show(title: "语音模式", detail: mode.displayName, tint: .blue, enabled: controller.settings.showMicroToastHUD)
+        }
+    }
+
     @objc private func selectProfileFromMenu(_ sender: NSMenuItem) {
         if let id = sender.representedObject as? String {
             controller.switchProfileManually(id)
@@ -293,8 +266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc private func toggleMeetingMicFromMenu() {
-        controller.settings.feedback.meetingMicMode.toggle()
-        controller.syncFeedbackToDevice()
+        controller.setMeetingMic(!controller.settings.feedback.meetingMicMode)
     }
 
     @objc private func toggleHUDPreviewFromMenu() {

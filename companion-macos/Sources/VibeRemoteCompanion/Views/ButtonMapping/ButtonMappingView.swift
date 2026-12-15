@@ -14,6 +14,7 @@ struct ButtonMappingView: View {
     @State private var activeLayer: MappingLayer = .layer0Primary
     @State private var selectedControl: VibeControlID = .ok
     @State private var editingTarget: EditingTriggerTarget?
+    @State private var confirmRead = false
 
     private var handedness: Handedness { controller.settings.handedness }
 
@@ -138,10 +139,11 @@ struct ButtonMappingView: View {
 
                     Spacer()
 
-                    Text(controller.lastSyncMessage)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    Button("从硬件读取") {
+                        confirmRead = true
+                    }
+                    .controlSize(.small)
+                    .disabled(!controller.isHardwareConnected)
 
                     Button("恢复当前应用默认") {
                         controller.mappingStore.resetProfile(editingProfileID)
@@ -154,8 +156,15 @@ struct ButtonMappingView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .disabled(!controller.isHardwareConnected)
                 }
             }
+            Text(controller.lastSyncMessage)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
+        .confirmationDialog("读取会替换本机全局和当前配置的键位、音频参数、反馈及脱机宏。", isPresented: $confirmRead, titleVisibility: .visible) {
+            Button("读取硬件配置") { controller.readHardwareSettings(profileID: editingProfileID) }
         }
         .onAppear {
             editingProfileID = controller.activeProfileID
@@ -283,14 +292,18 @@ struct ButtonMappingView: View {
             if isVoice {
                 Button {
                     selectedControl = physical
-                    controller.selectedTab = .voice
+                    if activeLayer == .layer0Primary {
+                        editingTarget = EditingTriggerTarget(physicalControl: physical, trigger: .hold)
+                    } else {
+                        controller.selectedTab = .voice
+                    }
                 } label: {
                     HStack {
                         Text("\(controller.settings.audioDSP.pttMode.displayName) · 双击免提")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(.green)
                         Spacer()
-                        Text("语音集成 →")
+                        Text(activeLayer == .layer0Primary ? "改键 →" : "语音集成 →")
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(.green)
                             .padding(.horizontal, 6)
@@ -305,6 +318,7 @@ struct ButtonMappingView: View {
                 .buttonStyle(.plain)
             } else {
                 let triggers = physical.supportedTriggers
+                let editable = HardwareMappingPage(profile: 0, layer: activeLayer, control: physical).triggers
                 HStack(spacing: 4) {
                     ForEach(triggers) { trig in
                         let act = controller.mappingStore.action(
@@ -364,6 +378,7 @@ struct ButtonMappingView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .disabled(!editable.contains(trig))
                     }
                 }
             }
@@ -385,7 +400,9 @@ struct ButtonMappingView: View {
     }
 
     private func isVoicePhysicalControl(_ physical: VibeControlID) -> Bool {
-        physical == handedness.voiceControl
+        guard physical == handedness.voiceControl else { return false }
+        let action = controller.mappingStore.action(profileID: editingProfileID, layer: .layer0Primary, physicalControl: physical, trigger: .hold, handedness: handedness)
+        return action.hardwareAction == nil && (action.label == "语音 PTT" || action == .disabled)
     }
 
     private func displayTitle(for physical: VibeControlID) -> String {
@@ -438,6 +455,10 @@ private struct ActionEditorSheet: View {
 
     private var handedness: Handedness { controller.settings.handedness }
 
+    private var logicalKey: MappingKey {
+        MappingKey(layer: layer, control: ButtonMappingStore.logicalControl(for: physicalControl, handedness: handedness), trigger: trigger)
+    }
+
     private var currentAction: KeyAction {
         controller.mappingStore.action(
             profileID: profileID,
@@ -459,14 +480,26 @@ private struct ActionEditorSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if controller.mappingStore.isOverridden(profileID: profileID, layer: layer, physicalControl: physicalControl, trigger: trigger, handedness: handedness) {
+                if profileID == "global" {
+                    Button("恢复硬件默认") {
+                        controller.mappingStore.globalBindings[logicalKey] = ButtonMappingStore.defaultGlobalBindings()[logicalKey]
+                        controller.saveMappings(profileID: profileID, only: logicalKey)
+                        dismiss()
+                    }
+                    .controlSize(.small)
+                } else if controller.mappingStore.isOverridden(profileID: profileID, layer: layer, physicalControl: physicalControl, trigger: trigger, handedness: handedness) {
                     Button("恢复继承默认") {
                         controller.mappingStore.clearOverride(profileID: profileID, layer: layer, physicalControl: physicalControl, trigger: trigger, handedness: handedness)
-                        controller.saveMappings(profileID: profileID)
+                        controller.saveMappings(profileID: profileID, only: logicalKey)
                         dismiss()
                     }
                     .controlSize(.small)
                 }
+            }
+
+            if physicalControl == .sideLeft || physicalControl == .sideRight {
+                Text("设置自定义动作会替代该侧键的 PTT 或 Fn 功能。")
+                    .foregroundStyle(.orange)
             }
 
             Picker("", selection: $selectedCategory) {
@@ -480,7 +513,10 @@ private struct ActionEditorSheet: View {
             if selectedCategory == .promptMacro {
                 ScrollView {
                     VStack(spacing: 6) {
-                        ForEach(controller.promptStore.macros) { macro in
+                        Text("伴侣宏使用已分配的槽位。脱机宏直接输入该槽位的 ASCII 文本。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ForEach(controller.promptStore.macros.filter { $0.assignedSlot != nil }) { macro in
                             Button {
                                 applyAction(KeyAction(label: "宏:\(macro.shortLabel)", category: .promptMacro, promptMacroID: macro.id))
                             } label: {
@@ -499,6 +535,12 @@ private struct ActionEditorSheet: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            if let slot = macro.assignedSlot {
+                                Button("使用脱机宏 · " + macro.hardwareASCIIFallback) {
+                                    applyAction(KeyAction(label: "脱机宏 " + macro.shortLabel, category: .promptMacro, hardwareAction: HardwareAction(6, slot.wireMacroID, 0)))
+                                }
+                                .controlSize(.small)
+                            }
                         }
                     }
                 }
@@ -506,7 +548,7 @@ private struct ActionEditorSheet: View {
             } else {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                        ForEach(KeyAction.commonPresets.filter { $0.category == selectedCategory }, id: \.self) { preset in
+                        ForEach(KeyAction.commonPresets.filter { $0.category == selectedCategory && HardwareAction.encode($0, prompts: controller.promptStore) != nil }, id: \.self) { preset in
                             Button {
                                 applyAction(preset)
                             } label: {
@@ -549,10 +591,10 @@ private struct ActionEditorSheet: View {
                     Button("应用自定义") {
                         let name = customLabel.trimmingCharacters(in: .whitespaces)
                         guard !name.isEmpty else { return }
-                        let cat: ActionCategory = selectedCategory == .disabled ? .shortcut : selectedCategory
-                        applyAction(KeyAction(label: name, category: cat, shortcutDisplay: customShortcut.isEmpty ? nil : customShortcut))
+                        applyAction(KeyAction(label: name, category: .shortcut, shortcutDisplay: customShortcut))
                     }
-                    .disabled(customLabel.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(customLabel.trimmingCharacters(in: .whitespaces).isEmpty || HardwareAction.shortcut(customShortcut) == nil)
+                    .help("例如 ⌘⇧P、Ctrl+Shift+R、F5")
                 }
             }
 
@@ -586,7 +628,7 @@ private struct ActionEditorSheet: View {
             trigger: trigger,
             handedness: handedness
         )
-        controller.saveMappings(profileID: profileID)
+        controller.saveMappings(profileID: profileID, only: logicalKey)
         dismiss()
     }
 }

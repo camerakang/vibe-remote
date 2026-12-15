@@ -11,8 +11,8 @@ struct PermissionsAudioView: View {
                 subtitle: "Vibe Remote 为免驱原生 UAC 1.0 USB 麦克风，无需安装 BlackHole 等任何虚拟声卡驱动"
             ) {
                 StatusBadge(
-                    text: controller.permissions.coreReady ? "全部就绪" : "待授权",
-                    tint: controller.permissions.coreReady ? .green : .orange
+                    text: (controller.permissions.coreReady && controller.permissions.microphoneGranted) ? "全部就绪" : "待授权",
+                    tint: (controller.permissions.coreReady && controller.permissions.microphoneGranted) ? .green : .orange
                 )
             }
 
@@ -39,6 +39,16 @@ struct PermissionsAudioView: View {
                     granted: controller.permissions.inputMonitoringGranted,
                     buttonTitle: "打开系统设置"
                 ) { PermissionService.promptInputMonitoring() }
+
+                Divider().padding(.leading, 44)
+
+                permissionRow(
+                    icon: "mic.fill",
+                    title: "麦克风访问（本地 Metal GPU 语音识别）",
+                    desc: "用于内嵌 transcribe.cpp 本地离线推理与硬件麦拾音检测；本地模式完全在内存中处理，零云端上传。",
+                    granted: controller.permissions.microphoneGranted,
+                    buttonTitle: controller.permissions.microphoneGranted ? "系统设置" : "授权麦克风"
+                ) { PermissionService.promptMicrophone() }
 
                 Divider().padding(.leading, 44)
 
@@ -84,7 +94,7 @@ struct PermissionsAudioView: View {
                             Text("Vibe Remote Mic（16 kHz / 16-bit · UAC 1.0）")
                                 .font(.system(size: 12.5, weight: .semibold))
                             StatusBadge(
-                                text: controller.vibeMicDetected ? "硬件麦在线" : "未插入实机（模拟模式）",
+                                text: controller.vibeMicDetected ? "硬件麦在线" : "未检测到 Vibe Remote Mic",
                                 tint: controller.vibeMicDetected ? .green : .secondary
                             )
                         }
@@ -92,6 +102,23 @@ struct PermissionsAudioView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
 
+                        if controller.vibeMicDetected {
+                            microphonePicker
+                            Text("测试时按住 PTT 并说话。测试期间不会触发听写快捷键。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("请接入遥控器或已配对的接收器。仅测试 Vibe Remote Mic。")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                        if controller.isTestingMic {
+                            Text(String(format: "实时 RMS %.6f", controller.micRMS))
+                                .font(.caption.monospacedDigit())
+                        } else if controller.micTestError == nil, let level = controller.micPeakRMS {
+                            Text(String(format: "本次最高 RMS %.6f", level))
+                                .font(.caption.monospacedDigit())
+                        }
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 Capsule().fill(Color.primary.opacity(0.08))
@@ -109,18 +136,21 @@ struct PermissionsAudioView: View {
                                 Text(err)
                                     .font(.system(size: 10.5))
                                     .foregroundStyle(.orange)
-                                Button("打开麦克风设置") { PermissionService.openMicrophoneSettings() }
-                                    .controlSize(.mini)
+                                if err.contains("权限") || err.contains("允许麦克风") {
+                                    Button("打开麦克风设置") { PermissionService.openMicrophoneSettings() }
+                                        .controlSize(.mini)
+                                }
                             }
                             .padding(.top, 2)
                         }
                     }
                     Spacer(minLength: 10)
-                    Button(controller.isTestingMic ? "采集中…" : "测试拾音 3s") {
-                        controller.runMicTest()
+                    Button(controller.isTestingMic ? "停止测试" : "测试拾音 3s") {
+                        if controller.isTestingMic { controller.stopMicTest() }
+                        else { controller.runMicTest() }
                     }
                     .controlSize(.small)
-                    .disabled(controller.isTestingMic)
+                    .disabled(!controller.isTestingMic && (controller.testMic == nil || controller.voiceState.isActive))
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 11)
@@ -164,17 +194,18 @@ struct PermissionsAudioView: View {
                         .foregroundStyle(Color.accentColor)
                         .frame(width: 24)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("临时会议常开麦模式（手持无线麦）")
+                        Text("临时会议常开麦模式（USB 直连）")
                             .font(.system(size: 12.5, weight: .semibold))
-                        Text("开启时临时放行 Vibe Remote Mic 作为系统默认麦（导光柱琥珀常亮）；也可随时通过实体键 Fn + K8 双击切换。")
+                        Text("开启后允许使用 Vibe Remote Mic 作为默认麦，指示灯琥珀常亮。按住 Fn 双击语音键或 K8 可切换，重启后关闭。")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
                     Toggle("", isOn: Binding(
                         get: { controller.settings.feedback.meetingMicMode },
-                        set: { controller.settings.feedback.meetingMicMode = $0; controller.syncFeedbackToDevice() }
+                        set: { controller.setMeetingMic($0) }
                     ))
+                    .disabled(!controller.canUseMeetingMic)
                     .toggleStyle(.switch)
                     .labelsHidden()
                     .controlSize(.small)
@@ -192,19 +223,40 @@ struct PermissionsAudioView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("100% 本地隐私闭环")
                             .font(.system(size: 12.5, weight: .semibold))
-                        Text("Vibe Remote 伴侣不采集统计信息、不保存任何语音录音或听写文字、不持久化剪贴板历史，也不发起任何遥测网络请求。")
+                        Text("本地离线模式采用内嵌 transcribe.cpp (Apple Metal GPU) 在本机内存直跑 GGUF 模型，绝不上传音频；伴侣不采集统计信息、不保存录音、不持久化剪贴板历史（仅当你手动切换到云端 API 模式时才向你配置的接口发请求）。")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
                 }
             }
         }
+        .onDisappear { controller.stopMicTest() }
         .task {
             while !Task.isCancelled {
                 controller.refreshPermissions()
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+
+    private var microphonePicker: some View {
+        Picker("拾音设备", selection: Binding<String>(
+            get: { controller.selectedMicUID ?? "" },
+            set: { uid in
+                controller.selectedMicUID = uid.isEmpty ? nil : uid
+                controller.micPeakRMS = nil
+                controller.micTestError = nil
+            }
+        )) {
+            let autoName = controller.testMic.map { "\($0.sourceLabel) · \($0.uid.suffix(20))" } ?? "请选择设备"
+            Text(controller.selectedMicUID == nil ? "自动 · \(autoName)" : "自动匹配当前设备").tag("")
+            ForEach(controller.vibeInputs) { input in
+                Text("\(input.sourceLabel) · \(input.uid)").tag(input.uid)
+            }
+        }
+        .disabled(controller.isTestingMic)
+        .controlSize(.small)
+        .help(controller.testMic?.uid ?? "存在多个同名设备，请选择具体 UID。")
     }
 
     private func permissionRow(icon: String, title: String, desc: String, granted: Bool, buttonTitle: String, action: @escaping () -> Void) -> some View {

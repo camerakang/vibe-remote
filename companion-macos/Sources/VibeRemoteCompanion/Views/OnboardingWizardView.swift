@@ -144,6 +144,14 @@ struct OnboardingWizardView: View {
                 .padding(10)
                 Divider()
                 HStack {
+                    Text("麦克风访问（本地 Metal GPU 离线语音识别）").font(.system(size: 12, weight: .medium))
+                    Spacer()
+                    StatusBadge(text: controller.permissions.microphoneGranted ? "已开启" : "未开启", tint: controller.permissions.microphoneGranted ? .green : .orange)
+                    Button(controller.permissions.microphoneGranted ? "系统设置" : "前往授权") { PermissionService.promptMicrophone() }.controlSize(.small)
+                }
+                .padding(10)
+                Divider()
+                HStack {
                     Toggle("开启「防劫持系统默认麦克风」（防止飞书/Zoom 会议静音）", isOn: Binding(
                         get: { controller.settings.protectDefaultMic },
                         set: { controller.settings.protectDefaultMic = $0; controller.saveSettings() }
@@ -157,31 +165,66 @@ struct OnboardingWizardView: View {
 
     private var step3VoiceTest: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("3. 选择语音输入工具并体验 HUD")
+            Text("3. 选择语音识别引擎并体验胶囊 HUD")
                 .font(.system(size: 14, weight: .bold))
-            Text("在常用听写工具的麦克风设置中选择「自动检测」或「Vibe Remote Mic」。")
+            Text("推荐使用内置 Apple Metal GPU 本地离线 GGUF 模型（零联网零弹窗），也可随时切至云端 API 或零冲突 F19 热键桥接。")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
 
-            Picker("语音工具", selection: Binding(
-                get: { controller.settings.selectedVoiceTool },
-                set: { controller.settings.selectedVoiceTool = $0; controller.saveSettings() }
+            Picker("语音模式", selection: Binding(
+                get: { controller.settings.voiceDeliveryMode },
+                set: { controller.settings.voiceDeliveryMode = $0; controller.saveSettings() }
             )) {
-                ForEach(VoiceToolID.allCases) { tool in
-                    Text(tool.displayName).tag(tool)
+                ForEach(VoiceDeliveryMode.allCases) { m in
+                    Text(m.displayName).tag(m)
                 }
             }
-            .frame(width: 220)
+            .pickerStyle(.radioGroup)
+            .font(.system(size: 12))
 
-            Picker("语音快捷键", selection: Binding(
-                get: { controller.settings.primaryVoiceHotkey },
-                set: { controller.settings.primaryVoiceHotkey = $0; controller.saveSettings() }
-            )) {
-                ForEach(VoiceHotkey.presets, id: \.displayString) { hk in
-                    Text(hk.displayString).tag(hk)
+            if controller.settings.voiceDeliveryMode == .externalHotkey {
+                HStack(spacing: 10) {
+                    Picker("语音工具", selection: Binding(
+                        get: { controller.settings.selectedVoiceTool },
+                        set: { controller.settings.selectedVoiceTool = $0; controller.saveSettings() }
+                    )) {
+                        ForEach(VoiceToolID.allCases) { tool in
+                            Text(tool.displayName).tag(tool)
+                        }
+                    }
+                    .frame(width: 200)
+
+                    Picker("语音快捷键", selection: Binding(
+                        get: { controller.settings.primaryVoiceHotkey },
+                        set: { controller.settings.primaryVoiceHotkey = $0; controller.saveSettings() }
+                    )) {
+                        ForEach(VoiceHotkey.presets, id: \.displayString) { hk in
+                            Text(hk.displayString).tag(hk)
+                        }
+                    }
+                    .frame(width: 240)
+                }
+            } else if controller.settings.voiceDeliveryMode == .localOffline {
+                GroupedCard(padding: 10) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("已探测后端：\(controller.localEngineBackend)")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text("推荐下载 SenseVoiceSmall (Q8_0 · 253 MB)，国内镜像极速直连。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("前往下载模型") {
+                            controller.settings.completedOnboarding = true
+                            controller.saveSettings()
+                            controller.selectedTab = .voice
+                            dismiss()
+                        }
+                        .controlSize(.small)
+                    }
                 }
             }
-            .frame(width: 260)
 
             HStack(spacing: 10) {
                 Button(controller.isSimulatingVoiceHUD ? "停止毛玻璃 HUD 演示" : "预览毛玻璃语音胶囊 HUD") {
@@ -189,7 +232,7 @@ struct OnboardingWizardView: View {
                 }
                 .controlSize(.small)
             }
-            .padding(.top, 4)
+            .padding(.top, 2)
         }
     }
 }

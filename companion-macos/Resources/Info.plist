@@ -19,9 +19,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>2.0.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.developer-tools</string>
     <key>LSMinimumSystemVersion</key>
@@ -35,6 +35,6 @@
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>仅在使用 BLE 备用模式时用于读取 Vibe Remote 电量；2.4G 与 Type-C 有线模式无需蓝牙权限。</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>仅在点击「测试拾音」时用于实时检测 Vibe Remote 原生免驱麦克风电平，不会保存或上传任何录音。</string>
+    <string>用于本地离线语音识别（Apple Metal GPU 进程内推理）以及麦克风拾音电平检测；开启本地模式时音频完全在本机内存处理，不上传任何云端。</string>
 </dict>
 </plist>

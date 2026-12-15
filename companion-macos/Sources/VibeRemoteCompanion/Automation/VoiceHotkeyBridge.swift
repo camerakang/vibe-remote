@@ -6,13 +6,15 @@ import VibeRemoteCore
 /// Safe CGEvent voice shortcut injector supporting Hold, Tap-Toggle,
 /// and standalone modifier hotkeys (Fn / Right Option via `.flagsChanged`).
 enum VoiceHotkeyBridge {
-    static func triggerVoiceStart(hotkey: VoiceHotkey, tapToToggle: Bool) {
-        guard AXIsProcessTrusted() else { return }
+    @discardableResult
+    static func triggerVoiceStart(hotkey: VoiceHotkey, tapToToggle: Bool) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
         if tapToToggle {
             tapHotkey(hotkey)
         } else {
             postHotkey(hotkey, keyDown: true)
         }
+        return true
     }
 
     static func triggerVoiceStop(hotkey: VoiceHotkey, tapToToggle: Bool) {

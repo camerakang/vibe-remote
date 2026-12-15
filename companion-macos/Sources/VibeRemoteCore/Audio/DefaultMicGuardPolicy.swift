@@ -4,13 +4,60 @@ public struct AudioInputDeviceSummary: Equatable, Identifiable, Sendable {
     public var uid: String
     public var name: String
     public var isVibeRemoteMic: Bool
+    public var modelUID: String
 
     public var id: String { uid }
 
-    public init(uid: String, name: String, isVibeRemoteMic: Bool? = nil) {
+    public init(uid: String, name: String, isVibeRemoteMic: Bool? = nil, modelUID: String = "") {
         self.uid = uid
         self.name = name
+        self.modelUID = modelUID
         self.isVibeRemoteMic = isVibeRemoteMic ?? name.localizedCaseInsensitiveContains(VibeHardwareIDs.micDeviceNameMarker)
+    }
+}
+
+/// Resolve a specific microphone without ever falling back to the system input.
+public enum VibeMicSelection {
+    public static func preferred(in inputs: [AudioInputDeviceSummary], selectedUID: String?,
+                                 serial: String?, productID: Int?) -> AudioInputDeviceSummary? {
+        let candidates = inputs.filter(\.isVibeRemoteMic)
+        if let selectedUID, let selected = candidates.first(where: { $0.uid == selectedUID }) { return selected }
+        if let serial, !serial.isEmpty {
+            let matches = candidates.filter { $0.uid.localizedCaseInsensitiveContains(serial) }
+            if matches.count == 1 { return matches[0] }
+        }
+        if let productID {
+            let matches = candidates.filter { $0.vibeProductID == productID }
+            if matches.count == 1 { return matches[0] }
+        }
+        // Same-name devices with no distinguishing USB metadata need explicit selection.
+        return candidates.count == 1 ? candidates.first : nil
+    }
+
+    public static func rms(samples: UnsafeBufferPointer<Float>) -> Float {
+        guard !samples.isEmpty else { return 0 }
+        var power: Float = 0
+        for sample in samples { power += sample * sample }
+        let rms = (power / Float(samples.count)).squareRoot()
+        return rms.isFinite ? min(1, rms) : 0
+    }
+}
+
+extension AudioInputDeviceSummary {
+    public var vibeProductID: Int? {
+        let fields = (modelUID + ":" + uid).lowercased().split { !$0.isHexDigit }
+        for pid in [VibeHardwareIDs.wiredRemoteProductID, VibeHardwareIDs.dongle24GProductID] {
+            if fields.contains(where: { $0 == String(pid, radix: 16) || $0 == String(pid) }) { return pid }
+        }
+        return nil
+    }
+
+    public var sourceLabel: String {
+        switch vibeProductID {
+        case VibeHardwareIDs.wiredRemoteProductID: return "Type-C"
+        case VibeHardwareIDs.dongle24GProductID: return "2.4G"
+        default: return "USB"
+        }
     }
 }
 

@@ -23,6 +23,7 @@ public enum VendorHIDCommand: UInt8, Sendable, CaseIterable {
     case macroEvent       = 0x10
     case voiceTelemetry   = 0x11
     case liveInputEvent   = 0x12
+    case meetingMicEvent  = 0x13
 }
 
 public enum VendorHIDError: Error, Equatable, Sendable {

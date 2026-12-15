@@ -32,7 +32,7 @@ struct DeviceSettingsView: View {
         VStack(alignment: .leading, spacing: 14) {
             SettingsPageHeader(
                 title: "我的设备",
-                subtitle: "专属集成自研 Vibe Remote · 修改实时经 64B Vendor HID 写入硬件 NVS"
+                subtitle: controller.lastSyncMessage
             ) {
                 if controller.isSimulatedDevice {
                     Picker("模拟模式", selection: Binding(
@@ -62,7 +62,7 @@ struct DeviceSettingsView: View {
                                 Circle()
                                     .fill(controller.isHardwareConnected ? Color.green : Color.accentColor)
                                     .frame(width: 7, height: 7)
-                                Text(controller.isSimulatedDevice ? "模拟联调" : "已连接")
+                                Text(controller.isSimulatedDevice ? "模拟联调" : (controller.isHardwareConnected ? "已连接" : "手柄离线"))
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(controller.isHardwareConnected ? .green : Color.accentColor)
                                 Text("·")
@@ -102,6 +102,8 @@ struct DeviceSettingsView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .controlSize(.small)
+
+                        .disabled(controller.isSimulatedDevice)
 
                         Text("手柄长按 Fn+OK+K2 3 秒重配对")
                             .font(.system(size: 10))

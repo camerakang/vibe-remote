@@ -9,6 +9,7 @@ protocol VibeDeviceTransportDelegate: AnyObject {
     func transportDidReceiveMacro(_ event: MacroEventPayload)
     func transportDidReceiveVoiceTelemetry(_ telemetry: VoiceTelemetryPayload)
     func transportDidReceiveLiveInput(_ event: LiveInputEventPayload)
+    func transportDidUpdateMeetingMic(_ enabled: Bool)
     func transportDidLog(_ line: String)
 }
 
@@ -36,7 +37,51 @@ final class IOKitVibeHIDTransport: VibeDeviceTransport {
     private nonisolated(unsafe) var activeDevice: IOHIDDevice?
     private nonisolated(unsafe) let reportBufferPtr: UnsafeMutablePointer<UInt8>
     private let reportBufferSize = VendorHIDPacket.packetSize
-    private var seq: UInt8 = 0
+    var productID: Int? {
+        guard let device = activeDevice else { return nil }
+        return (IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? NSNumber)?.intValue
+    }
+    var serialNumber: String? {
+        guard let device = activeDevice else { return nil }
+        return IOHIDDeviceGetProperty(device, kIOHIDSerialNumberKey as CFString) as? String
+    }
+
+    private var seq = UInt8.random(in: 0...255)
+    private(set) var session: UInt64 = 0
+    private var pending: [UInt8: (VendorHIDCommand, CheckedContinuation<Data, Error>, Task<Void, Never>)] = [:]
+
+    /// Match both command and sequence so asynchronous telemetry cannot satisfy a write.
+    func request(_ command: VendorHIDCommand, _ payload: Data = Data()) async throws -> Data {
+        guard isConnected, pending.count < 256 else { throw HardwareConfigError.disconnected }
+        repeat { seq &+= 1 } while pending[seq] != nil
+        let id = seq
+        return try await withCheckedThrowingContinuation { continuation in
+            let timeout = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                self?.pending.removeValue(forKey: id)?.1.resume(throwing: HardwareConfigError.timedOut)
+            }
+            pending[id] = (command, continuation, timeout)
+            if !sendPacket(VendorHIDPacket(command: command, sequence: id, payload: payload)) {
+                timeout.cancel()
+                pending.removeValue(forKey: id)?.1.resume(throwing: HardwareConfigError.sendFailed)
+            }
+        }
+    }
+
+    func writePage(_ payload: Data) async throws {
+        let ack = try await request(.writeConfig, payload)
+        guard ack == Data([0]) else { throw HardwareConfigError.rejected }
+        let address = Data(payload.prefix(payload.first == 0x10 ? 2 : 3))
+        let readback = try await request(.readConfig, address)
+        guard readback == payload else { throw HardwareConfigError.mismatch }
+    }
+
+    func writeSetting(_ command: VendorHIDCommand, _ payload: Data) async throws {
+        let echo = try await request(command, payload)
+        guard echo == payload else { throw HardwareConfigError.rejected }
+        let readback = try await request(command)
+        guard readback == payload else { throw HardwareConfigError.mismatch }
+    }
 
     init() {
         self.reportBufferPtr = UnsafeMutablePointer<UInt8>.allocate(capacity: VendorHIDPacket.packetSize)
@@ -62,14 +107,14 @@ final class IOKitVibeHIDTransport: VibeDeviceTransport {
             [
                 kIOHIDVendorIDKey as String: VibeHardwareIDs.vendorID,
                 kIOHIDProductIDKey as String: VibeHardwareIDs.wiredRemoteProductID,
-                kIOHIDPrimaryUsagePageKey as String: VibeHardwareIDs.vendorUsagePage,
-                kIOHIDPrimaryUsageKey as String: VibeHardwareIDs.vendorUsage,
+                kIOHIDDeviceUsagePageKey as String: VibeHardwareIDs.vendorUsagePage,
+                kIOHIDDeviceUsageKey as String: VibeHardwareIDs.vendorUsage,
             ],
             [
                 kIOHIDVendorIDKey as String: VibeHardwareIDs.vendorID,
                 kIOHIDProductIDKey as String: VibeHardwareIDs.dongle24GProductID,
-                kIOHIDPrimaryUsagePageKey as String: VibeHardwareIDs.vendorUsagePage,
-                kIOHIDPrimaryUsageKey as String: VibeHardwareIDs.vendorUsage,
+                kIOHIDDeviceUsagePageKey as String: VibeHardwareIDs.vendorUsagePage,
+                kIOHIDDeviceUsageKey as String: VibeHardwareIDs.vendorUsage,
             ],
         ]
         IOHIDManagerSetDeviceMatchingMultiple(mgr, matches as CFArray)
@@ -132,7 +177,10 @@ final class IOKitVibeHIDTransport: VibeDeviceTransport {
         if let current = activeDevice, CFEqual(current, device) {
             return
         }
-        detachActiveDeviceCallback()
+        if activeDevice != nil {
+            detachActiveDeviceCallback()
+            delegate?.transportDidDisconnect(isSimulated: false)
+        }
         activeDevice = device
         isConnected = true
         let ctx = Unmanaged.passUnretained(self).toOpaque()
@@ -140,8 +188,9 @@ final class IOKitVibeHIDTransport: VibeDeviceTransport {
             device,
             reportBufferPtr,
             reportBufferSize,
-            { ctx, _, _, _, reportID, report, length in
-                guard let ctx else { return }
+            { ctx, result, sender, _, reportID, report, length in
+                guard let ctx, result == kIOReturnSuccess, let sender else { return }
+                let source = UInt(bitPattern: sender)
                 let data: Data
                 if length == VendorHIDPacket.packetSize {
                     data = Data(bytes: report, count: length)
@@ -154,7 +203,11 @@ final class IOKitVibeHIDTransport: VibeDeviceTransport {
                     return
                 }
                 let this = Unmanaged<IOKitVibeHIDTransport>.fromOpaque(ctx).takeUnretainedValue()
-                Task { @MainActor in this.handleIncomingReport(data) }
+                Task { @MainActor in
+                    guard let current = this.activeDevice,
+                          UInt(bitPattern: Unmanaged.passUnretained(current).toOpaque()) == source else { return }
+                    this.handleIncomingReport(data)
+                }
             },
             ctx
         )
@@ -164,6 +217,13 @@ final class IOKitVibeHIDTransport: VibeDeviceTransport {
     }
 
     private func detachActiveDeviceCallback() {
+        session &+= 1
+        isConnected = false
+        for (_, waiter, timer) in pending.values {
+            timer.cancel()
+            waiter.resume(throwing: HardwareConfigError.disconnected)
+        }
+        pending.removeAll()
         if let device = activeDevice {
             IOHIDDeviceRegisterInputReportCallback(device, reportBufferPtr, reportBufferSize, nil, nil)
             activeDevice = nil
@@ -185,6 +245,7 @@ final class IOKitVibeHIDTransport: VibeDeviceTransport {
         attachedDevices.removeAll { CFEqual($0, device) }
         guard let current = activeDevice, CFEqual(current, device) else { return }
         detachActiveDeviceCallback()
+        delegate?.transportDidDisconnect(isSimulated: false)
 
         if let fallback = attachedDevices.first {
             delegate?.transportDidLog("Primary HID detached; switching to secondary attached Vibe HID")
@@ -192,13 +253,17 @@ final class IOKitVibeHIDTransport: VibeDeviceTransport {
         } else {
             isConnected = false
             delegate?.transportDidLog("Vibe Remote HID device detached")
-            delegate?.transportDidDisconnect(isSimulated: false)
         }
     }
 
     private func handleIncomingReport(_ data: Data) {
         autoreleasepool {
             guard let packet = try? VendorHIDPacket.decode(data) else { return }
+            if let (expected, waiter, timer) = pending[packet.sequence], expected == packet.command {
+                pending.removeValue(forKey: packet.sequence)
+                timer.cancel()
+                waiter.resume(returning: packet.payload)
+            }
             switch packet.command {
             case .getStatus:
                 if let status = DeviceStatusPayload.decode(packet.payload) {
@@ -215,6 +280,10 @@ final class IOKitVibeHIDTransport: VibeDeviceTransport {
             case .liveInputEvent:
                 if let ev = LiveInputEventPayload.decode(packet.payload) {
                     delegate?.transportDidReceiveLiveInput(ev)
+                }
+            case .meetingMicEvent:
+                if packet.payload.count == 1, let value = packet.payload.first, value <= 1 {
+                    delegate?.transportDidUpdateMeetingMic(value == 1)
                 }
             default:
                 break

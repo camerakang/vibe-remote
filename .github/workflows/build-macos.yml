@@ -1,0 +1,63 @@
+name: Build & Publish macOS App
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag to attach macOS artifacts to"
+        required: false
+        default: "v2.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-15
+    defaults:
+      run:
+        shell: bash
+        working-directory: companion-macos
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Swift & Xcode toolchain
+        run: |
+          swift --version
+          xcodebuild -version
+
+      - name: Run VibeRemoteSelfTest unit suite
+        run: |
+          swift run VibeRemoteSelfTest
+
+      - name: Build Universal macOS App Bundle (Apple Silicon Metal + Intel)
+        run: |
+          chmod +x scripts/build-app.sh
+          BUILD_ARCH=universal CONFIGURATION=release ./scripts/build-app.sh
+
+      - name: Package macOS DMG and ZIP
+        run: |
+          mkdir -p release-out
+          ditto -c -k --sequesterRsrc --keepParent "dist/Vibe Remote.app" "release-out/Vibe-Remote-2.0.0-macos-universal.zip"
+
+          DMG_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/vibe-dmg.XXXXXX")"
+          cp -R "dist/Vibe Remote.app" "$DMG_STAGE/"
+          ln -s /Applications "$DMG_STAGE/Applications"
+          hdiutil create \
+            -volname "Vibe Remote 2.0.0" \
+            -srcfolder "$DMG_STAGE" \
+            -ov -format UDZO \
+            "release-out/Vibe-Remote-2.0.0-macos-universal.dmg"
+          rm -rf "$DMG_STAGE"
+          ls -lh release-out/
+
+      - name: Upload macOS artifacts to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.release_tag }}"
+          if [[ -z "$TAG" ]]; then TAG="v2.0.0"; fi
+          gh release upload "$TAG" \
+            "release-out/Vibe-Remote-2.0.0-macos-universal.dmg" \
+            "release-out/Vibe-Remote-2.0.0-macos-universal.zip" \
+            --clobber

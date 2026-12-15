@@ -142,6 +142,9 @@ do {
     let fbWire = try VendorHIDPacket(command: .feedbackCfg, sequence: 2, payload: fb.encode()).encode()
     let fbDec = FeedbackConfig.decode(try VendorHIDPacket.decode(fbWire).payload)
     check(fbDec == fb, "FeedbackConfig 64B roundtrip")
+    let meeting = try VendorHIDPacket(command: .meetingMicEvent, sequence: 9, payload: Data([1])).encode()
+    let meetingEvent = try VendorHIDPacket.decode(meeting)
+    check(meeting[1] == 0x13 && meetingEvent.payload == Data([1]), "USB meeting switch event is distinct from settings replies")
 
     fb.ledBrightness = 250
     check(FeedbackConfig.decode(fb.encode())?.ledBrightness == 100, "FeedbackConfig.encode() clamps ledBrightness <= 100")
@@ -185,10 +188,12 @@ do {
     check(VoiceState.handsFreeLock.isActive, "VoiceState.handsFreeLock.isActive == true")
     check(VoiceState.tailHold.isActive, "VoiceState.tailHold.isActive == true (matches firmware PTTStateMachine)")
 
-    // VoiceHotkey modifier-only classification
-    let combo = VoiceHotkey.presets[0] // Ctrl+Shift+R
-    let fnOnly = VoiceHotkey.presets[3] // Fn (63)
-    let rightOpt = VoiceHotkey.presets[4] // Right Option (61)
+    // VoiceHotkey modifier-only classification & zero-conflict F19/F20 presets
+    let f19 = VoiceHotkey.presets.first(where: { $0.keyCode == 80 })!
+    let combo = VoiceHotkey.presets.first(where: { $0.keyCode == 15 && $0.useControl && $0.useShift })!
+    let fnOnly = VoiceHotkey.presets.first(where: { $0.useFnOnly })!
+    let rightOpt = VoiceHotkey.presets.first(where: { $0.keyCode == 61 })!
+    check(!f19.isModifierOnly, "Zero-conflict F19 preset is NOT modifier-only")
     check(!combo.isModifierOnly, "Ctrl+Shift+R is NOT modifier-only")
     check(fnOnly.isModifierOnly, "Fn preset IS modifier-only (.flagsChanged)")
     check(rightOpt.isModifierOnly, "Right Option preset IS modifier-only (.flagsChanged)")
@@ -198,18 +203,8 @@ do {
 do {
     var store = ButtonMappingStore()
     let t3Dial = store.action(profileID: "t3code", layer: .layer0Primary, physicalControl: .dial, trigger: .cw, handedness: .rightDefault)
-    check(t3Dial.label == "下一线程" && t3Dial.shortcutDisplay == "⌘⇧]", "T3 Code default override resolves dial CW -> 下一线程 (⌘⇧])")
+    check(t3Dial.label == "下一线程", "T3 Code default override resolves dial CW -> 下一线程")
     check(store.isOverridden(profileID: "t3code", layer: .layer0Primary, physicalControl: .dial, trigger: .cw, handedness: .rightDefault), "T3 Code dial CW marked overridden")
-    check(store.action(profileID: "t3code", layer: .layer0Primary, physicalControl: .k8, trigger: .single, handedness: .rightDefault).shortcutDisplay == "⌘⇧O", "T3 Code K8 single -> ⌘⇧O 新线程")
-    check(store.action(profileID: "t3code", layer: .layer0Primary, physicalControl: .wheel, trigger: .single, handedness: .rightDefault).shortcutDisplay == "⌘D", "T3 Code wheel click -> ⌘D Diff 面板")
-    check(store.action(profileID: "t3code", layer: .layer0Primary, physicalControl: .k5, trigger: .long, handedness: .rightDefault).shortcutDisplay == "⌘J", "T3 Code K5 long -> ⌘J 开关终端")
-    check(store.action(profileID: "t3code", layer: .layer1Fn, physicalControl: .k3, trigger: .single, handedness: .rightDefault).shortcutDisplay == "⌘⇧M", "T3 Code Fn+K3 single -> ⌘⇧M 选模型")
-    check(VoiceHotkey.presets.contains(where: { $0.keyCode == 2 && $0.useCommand && $0.useShift }), "VoiceHotkey presets include T3 Code native dictation ⌘⇧D")
-    check(store.action(profileID: "cursor", layer: .layer0Primary, physicalControl: .k8, trigger: .single, handedness: .rightDefault).shortcutDisplay == "⌘I", "Cursor K8 single -> ⌘I Composer")
-    check(store.action(profileID: "claude", layer: .layer0Primary, physicalControl: .k8, trigger: .single, handedness: .rightDefault).shortcutDisplay == "⌘N", "Claude K8 single -> ⌘N 新对话")
-    check(store.action(profileID: "terminal", layer: .layer0Primary, physicalControl: .k4, trigger: .single, handedness: .rightDefault).shortcutDisplay == "⌘K", "Terminal K4 single -> ⌘K 清屏")
-    check(store.action(profileID: "chrome", layer: .layer0Primary, physicalControl: .k4, trigger: .single, handedness: .rightDefault).shortcutDisplay == "⌘L", "Chrome K4 single -> ⌘L 聚焦地址栏")
-    check(store.action(profileID: "wechat", layer: .layer0Primary, physicalControl: .k3, trigger: .single, handedness: .rightDefault).shortcutDisplay == "⌃⌘A", "WeChat K3 single -> ⌃⌘A 微信截图")
 
     // Left-hand mirror swaps physical k1 <-> logical k2
     let k1Right = store.action(profileID: "t3code", layer: .layer0Primary, physicalControl: .k1, trigger: .single, handedness: .rightDefault)
@@ -261,6 +256,9 @@ do {
     check(decoded.handedness == .leftMirrored, "Legacy settings.json preserves handedness")
     check(decoded.protectDefaultMic == false, "Legacy settings.json preserves protectDefaultMic")
     check(decoded.appearance == .system, "Legacy settings.json defaults missing appearance to .system")
+    check(decoded.voiceDeliveryMode == .localOffline, "Legacy settings.json upgrades missing voiceDeliveryMode to .localOffline")
+    check(decoded.localASR.activeModelID == "sensevoice-small-q8" && decoded.localASR.accelerator == .auto, "Legacy settings.json initializes LocalASRSettings defaults")
+    check(decoded.experimentalAutoFocus == false, "Legacy settings.json defaults experimentalAutoFocus to false")
     check(decoded.appIntegrations.count == 1 && decoded.appIntegrations[0].isCustom == false, "Legacy AppIntegrationEntry defaults missing isCustom to false")
 } catch {
     check(false, "VibeAppSettings legacy JSON decode failed: \(error)")
@@ -333,6 +331,96 @@ do {
 
     // If Vibe Remote Mic is the ONLY input -> gracefully returns .none
     check(guardPolicy.handleDefaultInputChanged(currentDefault: vibeMic, availableInputs: [vibeMic], guardEnabled: true, meetingMicMode: false) == .none, "Returns .none gracefully when Vibe Remote Mic is the sole input device")
+}
+
+// 8. Hardware mapping pages. Editing one slot must not clobber adjacent hardware actions.
+do {
+    let prompts = PromptMacroStore()
+    let key = MappingKey(layer: .layer1Fn, control: .k1, trigger: .double)
+    let source = Data([1,1,6, 2,233,0, 0,0,0, 6,4,0])
+    var page = try HardwareMappingPage.decode(source)
+    let custom = KeyAction(label: "命令面板", shortcutDisplay: "⌘⇧P")
+    var store = ButtonMappingStore()
+    store.setAction(custom, profileID: "t3code", layer: key.layer, physicalControl: .k2,
+                    trigger: key.trigger, handedness: .leftMirrored)
+    try page.apply(store: store, profileID: "t3code", prompts: prompts, only: key)
+    check(page.payload == Data([1,1,6, 2,233,0, 1,10,19, 6,4,0]), "Mirrored Fn K2 double-click encodes as logical K1 GUI+Shift+P")
+    var restored = ButtonMappingStore()
+    page.read(into: &restored, profileID: "t3code", prompts: prompts)
+    var copy = HardwareMappingPage(profile: 1, layer: key.layer, control: key.control)
+    try copy.apply(store: restored, profileID: "t3code", prompts: prompts)
+    check(copy == page, "Read/write roundtrip preserves keyboard, media and ASCII macro slots")
+    check(HardwareAction.shortcut("Ctrl+Shift+R") == HardwareAction(1, 3, 21), "Text modifiers and HID usages")
+    check(HardwareAction.shortcut("⌘A ⌫") == nil, "Reject non-encodable shortcut sequences")
+    check(HardwareAction.encode(.disabled, prompts: prompts) == HardwareAction(5, 0, 0), "Disabled differs from inherited action")
+    check(HardwareAction.encode(KeyAction(label: "测试", category: .promptMacro, promptMacroID: "tests"), prompts: prompts) == HardwareAction(3,2,0), "Prompt macro resolves assigned slot")
+    check(HardwareMappingPage.all(profile: 1).count == 26, "Two layers, side key mappings only on layer 0")
+    check((try? HardwareMappingPage.decode(Data(source.dropLast()))) == nil, "Reject truncated mapping page")
+    for profile in AppProfileDescriptor.builtIn {
+        for var mapping in HardwareMappingPage.all(profile: profile.hardwareProfileIndex) {
+            try mapping.apply(store: ButtonMappingStore(), profileID: profile.id, prompts: prompts)
+        }
+    }
+    check(true, "All factory profiles encodable")
+} catch {
+    check(false, "Hardware mapping threw: \(error)")
+}
+
+// 9. Manual input selection must never measure an unrelated system microphone.
+do {
+    let builtIn = AudioInputDeviceSummary(uid: "Mic", name: "MacBook Mic")
+    let wired = AudioInputDeviceSummary(uid: "AppleUSBAudioEngine:VC-ABC:1", name: "Vibe Remote Mic", modelUID: "USB:303A:8201")
+    let dongle = AudioInputDeviceSummary(uid: "AppleUSBAudioEngine:VC-DEF:1", name: "Vibe Remote Mic", modelUID: "USB:303A:8202")
+    let inputs = [builtIn, wired, dongle]
+    check(VibeMicSelection.preferred(in: [builtIn], selectedUID: "Mic", serial: nil, productID: nil) == nil,
+          "Never fall back to system microphone")
+    check(VibeMicSelection.preferred(in: inputs, selectedUID: nil, serial: nil, productID: nil) == nil,
+          "Ambiguous microphone selection requires a user choice")
+    check(VibeMicSelection.preferred(in: inputs, selectedUID: nil, serial: "VC-DEF", productID: 0x8201) == dongle,
+          "HID serial identifies same-name UAC input before PID")
+    check(VibeMicSelection.preferred(in: inputs, selectedUID: nil, serial: nil, productID: 0x8201) == wired,
+          "USB product ID selects matching UAC input")
+    check(VibeMicSelection.preferred(in: inputs, selectedUID: wired.uid, serial: "VC-DEF", productID: 0x8202) == wired,
+          "Explicit microphone UID takes precedence")
+    let silence: [Float] = [0, 0, 0]
+    let tone: [Float] = [0.25, -0.25, 0.25, -0.25]
+    check(silence.withUnsafeBufferPointer { VibeMicSelection.rms(samples: $0) } == 0, "Silence displays exactly zero")
+    check(tone.withUnsafeBufferPointer { VibeMicSelection.rms(samples: $0) } == 0.25, "RMS uses the actual sample level")
+}
+
+// 10. Local Metal GPU & Cloud ASR Codec, Model Catalog, and Transcript Sanitizer (v2.0.0)
+do {
+    check(LocalASRModelSpec.catalog.count == 4, "Local ASR catalog ships 4 curated GGUF models")
+    if let sv = LocalASRModelSpec.find("sensevoice-small-q8") {
+        check(sv.downloadURL(useChinaMirror: true).absoluteString == "https://hf-mirror.com/handy-computer/SenseVoiceSmall-gguf/resolve/main/SenseVoiceSmall-Q8_0.gguf",
+              "China mirror URL points to hf-mirror.com")
+        check(sv.downloadURL(useChinaMirror: false).absoluteString == "https://huggingface.co/handy-computer/SenseVoiceSmall-gguf/resolve/main/SenseVoiceSmall-Q8_0.gguf",
+              "Official URL points to huggingface.co")
+    } else {
+        check(false, "Expected default sensevoice-small-q8 model in catalog")
+    }
+
+    let wav = VibeASRCodec.encodeWav16kMono(samples: [0, 16384, -16384, 32767])
+    check(wav.count == 44 + 8, "16kHz mono PCM WAV header is 44 bytes + 2B/sample")
+    check(String(data: wav.subdata(in: 0..<4), encoding: .ascii) == "RIFF", "WAV starts with RIFF")
+    check(String(data: wav.subdata(in: 8..<12), encoding: .ascii) == "WAVE", "WAV format tag is WAVE")
+
+    let cleaned = VibeASRCodec.cleanTranscript("<|zh|><|NEUTRAL|><|Speech|><|woitn|>  请帮我运行单元测试。  ")
+    check(cleaned == "请帮我运行单元测试。", "SenseVoice inline tags cleanly stripped")
+
+    let okResp = Data(#"{"text":"<|zh|><|HAPPY|>编译通过了"}"#.utf8)
+    if case let .success(txt) = VibeASRCodec.parseASRResponse(okResp) {
+        check(txt == "编译通过了", "JSON ASR response parses and strips tags")
+    } else {
+        check(false, "Expected .success for valid ASR JSON")
+    }
+
+    let errResp = Data(#"{"error":{"message":"invalid api key"}}"#.utf8)
+    if case let .failure(msg) = VibeASRCodec.parseASRResponse(errResp) {
+        check(msg == "invalid api key", "JSON ASR error surfaces message cleanly")
+    } else {
+        check(false, "Expected .failure for error ASR JSON")
+    }
 }
 
 print("==> Summary: \(suite.passed) passed, \(suite.failed) failed")

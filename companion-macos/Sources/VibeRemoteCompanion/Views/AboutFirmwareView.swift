@@ -7,8 +7,8 @@ struct AboutFirmwareView: View {
     @State private var copiedNotice = false
 
     private var appVersionDisplay: String {
-        let ver = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0.0"
-        let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
+        let ver = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.0.0"
+        let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "2"
         #if arch(arm64)
         let arch = "arm64"
         #elseif arch(x86_64)
@@ -48,6 +48,8 @@ struct AboutFirmwareView: View {
 
             GroupedCard(padding: 0) {
                 infoRow("伴侣应用版本", appVersionDisplay)
+                Divider().padding(.leading, 14)
+                infoRow("内嵌本地 ASR 引擎", "transcribe.cpp v\(controller.localEngineVersion) · \(controller.localEngineBackend)")
                 Divider().padding(.leading, 14)
                 infoRow("Vibe Remote 主机固件", "\(controller.deviceStatus.remoteFirmware.displayString) · ESP32-S3-MINI-1-N8")
                 Divider().padding(.leading, 14)
@@ -108,9 +110,10 @@ struct AboutFirmwareView: View {
                         let summary = """
                         Vibe Remote Companion \(appVersionDisplay)
                         Mode: \(controller.deviceStatus.connectionMode.displayName) (Simulated: \(controller.isSimulatedDevice))
+                        VoiceEngine: \(controller.settings.voiceDeliveryMode.rawValue) | Backend: \(controller.localEngineBackend) | LoadedModel: \(controller.loadedLocalModelID ?? "None")
                         Battery: \(controller.deviceStatus.batteryPercent)% | Handedness: \(controller.settings.handedness.rawValue)
                         DefaultMic: \(controller.currentDefaultMic?.name ?? "None") | Guard: \(controller.settings.protectDefaultMic) | MeetingMic: \(controller.settings.feedback.meetingMicMode)
-                        Permissions: AX=\(controller.permissions.accessibilityGranted), InputMon=\(controller.permissions.inputMonitoringGranted)
+                        Permissions: AX=\(controller.permissions.accessibilityGranted), InputMon=\(controller.permissions.inputMonitoringGranted), Mic=\(controller.permissions.microphoneGranted)
                         --- Log ---
                         \(controller.log.dumpText())
                         """

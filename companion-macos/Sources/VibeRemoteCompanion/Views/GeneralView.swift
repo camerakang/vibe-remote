@@ -26,11 +26,11 @@ struct GeneralView: View {
                 overviewCard(
                     icon: "checkmark.shield.fill",
                     title: "权限与免驱麦",
-                    tint: controller.permissions.coreReady ? .green : .orange,
-                    statusSymbol: controller.permissions.coreReady ? "checkmark.circle.fill" : "exclamationmark.circle.fill",
-                    subtitle: controller.permissions.coreReady
+                    tint: (controller.permissions.coreReady && controller.permissions.microphoneGranted) ? .green : .orange,
+                    statusSymbol: (controller.permissions.coreReady && controller.permissions.microphoneGranted) ? "checkmark.circle.fill" : "exclamationmark.circle.fill",
+                    subtitle: (controller.permissions.coreReady && controller.permissions.microphoneGranted)
                         ? (controller.settings.protectDefaultMic ? "已就绪 · 已防抢麦" : "权限已就绪")
-                        : "需授予辅助功能 / 输入监控"
+                        : "需授予辅助功能 / 麦克风权限"
                 ) { controller.selectedTab = .permissions }
 
                 overviewCard(
@@ -44,10 +44,10 @@ struct GeneralView: View {
 
                 overviewCard(
                     icon: "waveform",
-                    title: "语音输入集成",
-                    tint: .green,
-                    statusSymbol: "checkmark.circle.fill",
-                    subtitle: "\(controller.settings.selectedVoiceTool.displayName)"
+                    title: "语音识别引擎",
+                    tint: (controller.settings.voiceDeliveryMode == .localOffline && controller.loadedLocalModelID == nil) ? .accentColor : .green,
+                    statusSymbol: (controller.settings.voiceDeliveryMode == .localOffline && controller.loadedLocalModelID == nil) ? "arrow.down.circle.fill" : "checkmark.circle.fill",
+                    subtitle: controller.voiceEngineSummaryText
                 ) { controller.selectedTab = .voice }
             }
 

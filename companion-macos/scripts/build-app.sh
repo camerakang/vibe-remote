@@ -9,87 +9,62 @@ ARCH="${BUILD_ARCH:-$(uname -m)}"
 DIST_DIR="$ROOT/dist"
 APP_BUNDLE="$DIST_DIR/Vibe Remote.app"
 
+ARCH_ARGS=()
+if [[ "$ARCH" == "universal" ]]; then
+    ARCH_ARGS=(--arch arm64 --arch x86_64)
+else
+    ARCH_ARGS=(--arch "$ARCH")
+fi
+
+echo "==> Building VibeRemoteCompanion ($CONFIG / $ARCH, -Osize + dead_strip)..."
+if [[ "$CONFIG" == "release" ]]; then
+    swift build -c release \
+        "${ARCH_ARGS[@]}" \
+        --product VibeRemoteCompanion \
+        -Xswiftc -Osize \
+        -Xlinker -dead_strip
+    BIN_DIR="$(swift build -c release "${ARCH_ARGS[@]}" --show-bin-path)"
+else
+    swift build -c debug "${ARCH_ARGS[@]}" --product VibeRemoteCompanion
+    BIN_DIR="$(swift build -c debug "${ARCH_ARGS[@]}" --show-bin-path)"
+fi
+
+BIN_PATH="$BIN_DIR/VibeRemoteCompanion"
+if [[ ! -x "$BIN_PATH" ]]; then
+    echo "ERROR: Built binary not found at $BIN_PATH" >&2
+    exit 1
+fi
+
+if command -v lipo >/dev/null 2>&1; then
+    lipo -info "$BIN_PATH" || true
+fi
+
 STAGING="$(mktemp -d "${TMPDIR:-/tmp}/vibe-remote-app.XXXXXX")"
 trap 'rm -rf "$STAGING"' EXIT
 
 STAGE_APP="$STAGING/Vibe Remote.app"
 mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
 
-if [[ "$CONFIG" == "release" ]]; then
-    echo "==> Building VibeRemoteCompanion (release / $ARCH, LLVM Full LTO + -Osize + internalize + no-reflection)..."
-    LTO_DIR="$STAGING/lto"
-    mkdir -p "$LTO_DIR"
-
-    CORE_SRCS=()
-    while IFS= read -r f; do CORE_SRCS+=("$f"); done < <(find "$ROOT/Sources/VibeRemoteCore" -name '*.swift' | sort)
-    APP_SRCS=()
-    while IFS= read -r f; do APP_SRCS+=("$f"); done < <(find "$ROOT/Sources/VibeRemoteCompanion" -name '*.swift' | sort)
-
-    TARGET_TRIPLE="${ARCH}-apple-macosx14.0"
-
-    swiftc -Osize -wmo -lto=llvm-full -parse-as-library \
-        -target "$TARGET_TRIPLE" \
-        -swift-version 5 \
-        -Xfrontend -internalize-at-link \
-        -Xfrontend -disable-reflection-metadata \
-        -Xfrontend -disable-reflection-names \
-        -Xllvm -enable-machine-outliner=always \
-        -module-name VibeRemoteCore \
-        -emit-module -emit-module-path "$LTO_DIR/VibeRemoteCore.swiftmodule" \
-        -emit-bc -o "$LTO_DIR/VibeRemoteCore.bc" \
-        "${CORE_SRCS[@]}"
-
-    swiftc -Osize -wmo -lto=llvm-full -parse-as-library \
-        -target "$TARGET_TRIPLE" \
-        -swift-version 5 \
-        -I "$LTO_DIR" \
-        -Xfrontend -internalize-at-link \
-        -Xfrontend -disable-reflection-metadata \
-        -Xfrontend -disable-reflection-names \
-        -Xllvm -enable-machine-outliner=always \
-        -module-name VibeRemoteCompanion \
-        -emit-bc -o "$LTO_DIR/VibeRemoteCompanion.bc" \
-        "${APP_SRCS[@]}"
-
-    swiftc -Osize -lto=llvm-full \
-        -target "$TARGET_TRIPLE" \
-        "$LTO_DIR/VibeRemoteCore.bc" "$LTO_DIR/VibeRemoteCompanion.bc" \
-        -framework AppKit \
-        -framework SwiftUI \
-        -framework IOKit \
-        -framework CoreAudio \
-        -framework ApplicationServices \
-        -framework ServiceManagement \
-        -Xlinker -exported_symbol -Xlinker _main \
-        -Xlinker -dead_strip \
-        -Xlinker -dead_strip_dylibs \
-        -Xlinker -S \
-        -o "$STAGE_APP/Contents/MacOS/VibeRemoteCompanion"
-
-    echo "==> Stripping symbol table for minimal binary size..."
-    strip "$STAGE_APP/Contents/MacOS/VibeRemoteCompanion"
-else
-    echo "==> Building VibeRemoteCompanion (debug / $ARCH)..."
-    swift build -c debug --arch "$ARCH" --product VibeRemoteCompanion
-    BIN_DIR="$(swift build -c debug --arch "$ARCH" --show-bin-path)"
-    cp "$BIN_DIR/VibeRemoteCompanion" "$STAGE_APP/Contents/MacOS/VibeRemoteCompanion"
-fi
-
+cp "$BIN_PATH" "$STAGE_APP/Contents/MacOS/VibeRemoteCompanion"
 cp "$ROOT/Resources/Info.plist" "$STAGE_APP/Contents/Info.plist"
 
-# Generate crisp, ultra-compact vector-rendered AppIcon.icns (~16 KB vs 125 KB)
+if [[ "$CONFIG" == "release" ]]; then
+    echo "==> Stripping non-essential symbols for minimal footprint..."
+    strip -x "$STAGE_APP/Contents/MacOS/VibeRemoteCompanion" || true
+fi
+
+# Generate compact vector-rendered AppIcon.icns
 ICONSET="$STAGING/AppIcon.iconset"
 mkdir -p "$ICONSET"
 swift - "$ICONSET" <<'SWIFT'
 import AppKit
-import ImageIO
-import UniformTypeIdentifiers
 
 let outDir = CommandLine.arguments[1]
 let sizes: [(Int, String)] = [
     (32, "icon_16x16@2x.png"),
     (128, "icon_128x128.png"),
     (256, "icon_128x128@2x.png"),
+    (512, "icon_256x256@2x.png"),
 ]
 
 for (px, name) in sizes {
@@ -114,8 +89,9 @@ for (px, name) in sizes {
     let pad = s * 0.08
     let tile = rect.insetBy(dx: pad, dy: pad)
     let bgPath = NSBezierPath(roundedRect: tile, xRadius: s * 0.21, yRadius: s * 0.21)
-    NSColor(calibratedRed: 0.12, green: 0.13, blue: 0.16, alpha: 1).setFill()
-    bgPath.fill()
+    let grad = NSGradient(starting: NSColor(calibratedRed: 0.17, green: 0.18, blue: 0.21, alpha: 1),
+                          ending: NSColor(calibratedRed: 0.08, green: 0.09, blue: 0.11, alpha: 1))!
+    grad.draw(in: bgPath, angle: -90)
     NSColor(calibratedWhite: 1.0, alpha: 0.14).setStroke()
     bgPath.lineWidth = max(1, s * 0.014)
     bgPath.stroke()
@@ -125,8 +101,9 @@ for (px, name) in sizes {
     let rh = s * 0.64
     let rRect = NSRect(x: (s - rw) / 2, y: (s - rh) / 2, width: rw, height: rh)
     let body = NSBezierPath(roundedRect: rRect, xRadius: rw * 0.30, yRadius: rw * 0.30)
-    NSColor(calibratedRed: 0.87, green: 0.89, blue: 0.92, alpha: 1).setFill()
-    body.fill()
+    let alu = NSGradient(starting: NSColor(calibratedRed: 0.93, green: 0.94, blue: 0.96, alpha: 1),
+                         ending: NSColor(calibratedRed: 0.77, green: 0.80, blue: 0.84, alpha: 1))!
+    alu.draw(in: body, angle: 0)
 
     // Opal green voice LED at top
     let ledR = rw * 0.095
@@ -156,10 +133,8 @@ for (px, name) in sizes {
     }
 
     NSGraphicsContext.restoreGraphicsState()
-    if let cg = rep.cgImage,
-       let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: "\(outDir)/\(name)") as CFURL, UTType.png.identifier as CFString, 1, nil) {
-        CGImageDestinationAddImage(dest, cg, nil)
-        CGImageDestinationFinalize(dest)
+    if let png = rep.representation(using: .png, properties: [:]) {
+        try? png.write(to: URL(fileURLWithPath: "\(outDir)/\(name)"))
     }
 }
 SWIFT
@@ -177,4 +152,4 @@ mv "$STAGE_APP" "$APP_BUNDLE"
 
 echo "==> Done: $APP_BUNDLE"
 du -sh "$APP_BUNDLE"
-ls -lh "$APP_BUNDLE/Contents/MacOS/VibeRemoteCompanion" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+ls -lh "$APP_BUNDLE/Contents/MacOS/VibeRemoteCompanion"
