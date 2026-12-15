@@ -28,7 +28,10 @@ jobs:
 
       - name: Run VibeRemoteSelfTest unit suite
         run: |
-          swift run VibeRemoteSelfTest
+          swift build -c release --product VibeRemoteSelfTest
+          TEST_BIN="$(swift build -c release --show-bin-path)/VibeRemoteSelfTest"
+          codesign --force --sign - "$TEST_BIN"
+          "$TEST_BIN"
 
       - name: Build Universal macOS App Bundle (Apple Silicon Metal + Intel)
         run: |
